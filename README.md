@@ -83,3 +83,28 @@ same `Report` as JSON. It exists so an agent can call the verifier.
 |------------|----------------------------------------|---------------------------------------------|
 | AWS        | default credential chain (`~/.aws`)    | `acm:DescribeCertificate`, `acm:ListCertificates` — read-only |
 | Cloudflare | `CLOUDFLARE_API_TOKEN` env var         | `zone:read`, `dns:read` — read-only         |
+
+## Demo harness (`cmd/demo`)
+
+`cmd/demo` stages the "agent lies, Crosswire catches it" scenario for the demo
+video. It deliberately proxies the ACM validation CNAME, prints a fake agent
+transcript claiming success, then runs the real `engine.Verify` — which catches
+the lie.
+
+This is the **only** code in the repo that writes to a provider, and it uses a
+**separate, write-scoped** Cloudflare token so the engine's credential paths
+stay read-only:
+
+```bash
+export CLOUDFLARE_API_TOKEN=...        # engine, read-only: zone:read + dns:read
+export CROSSWIRE_DEMO_CF_TOKEN=...     # demo setup ONLY, write: dns:edit on the zone
+export AWS_PROFILE=your-profile
+export AWS_REGION=us-east-1
+
+go run ./cmd/demo --domain test.yourdomain.com    # break + verify (catches it)
+go run ./cmd/demo --domain test.yourdomain.com --reset   # repair the record
+```
+
+Precondition: the ACM validation CNAME must already exist in the zone
+(unproxied). The demo toggles its orange cloud; it does not create or delete
+records. It is not wired through the MCP tool — that's the next step.

@@ -5,36 +5,56 @@ import "fmt"
 // ACMDNSValidationContract checks whether an ACM certificate and the Cloudflare
 // DNS record it depends on actually agree.
 //
-// The failure it exists to catch: ACM is PENDING_VALIDATION (waiting to see its
-// validation CNAME in public DNS) while that exact CNAME is sitting in
-// Cloudflare orange-clouded. When a record is proxied, Cloudflare answers DNS
-// queries for it with its own edge IPs instead of the record's real value — so
-// ACM's validation crawler never sees the token, and the cert stays stuck
-// forever. Both consoles look fine on their own: ACM says "waiting on DNS,"
-// Cloudflare says "the record exists." Neither tells you it is proxied. This
-// contract does.
+// While ACM is PENDING_VALIDATION it is waiting to see its validation CNAME in
+// public DNS. Two independent things can keep it stuck, and they need different
+// fixes:
 //
-// Per the MVP spec, the contract FAILS on exactly one condition:
+//   - Missing record — the validation CNAME isn't in Cloudflare at all, so
+//     there's nothing for ACM to see. Fix: add the record (unproxied).
+//   - Proxied record — the CNAME exists but is orange-clouded, so Cloudflare
+//     answers DNS queries with its own edge IPs instead of the record's real
+//     value; ACM's crawler never sees the token. Fix: flip it to DNS-only.
 //
-//	ACM status == PENDING_VALIDATION  AND  the matching Cloudflare record is proxied
+// Both look fine in isolation: ACM says "waiting on DNS," Cloudflare either has
+// no record or shows one that "exists." Neither console tells you which of the
+// two problems you have. This contract does — with a distinct verdict for each.
 //
-// Expected and Observed are always filled with the real, observed state so the
-// report is honest whether it passes or fails.
+// The contract FAILS when ACM is PENDING_VALIDATION and either problem holds.
+// Expected and Observed are always populated with the real state so the report
+// is honest whether it passes or fails.
 func ACMDNSValidationContract(aws AWSState, cf CFState) Result {
-	expected := fmt.Sprintf("%s → %s (direct, unproxied)",
-		orDash(aws.ValidationName), orDash(aws.ValidationValue))
+	pending := aws.Status == "PENDING_VALIDATION"
 
-	failing := aws.Status == "PENDING_VALIDATION" && cf.Found && cf.Proxied
+	// Failure 1: the validation CNAME is missing from Cloudflare entirely.
+	if pending && !cf.Found {
+		return Result{
+			Passed:   false,
+			Expected: fmt.Sprintf("%s exists in Cloudflare zone, unproxied", orDash(aws.ValidationName)),
+			Observed: "no matching record found in zone",
+		}
+	}
 
+	// Failure 2: the CNAME exists but is proxied (orange cloud), so ACM's
+	// crawler can't see the token.
+	if pending && cf.Proxied {
+		return Result{
+			Passed:   false,
+			Expected: fmt.Sprintf("%s → %s (direct, unproxied)", orDash(aws.ValidationName), orDash(aws.ValidationValue)),
+			Observed: "Cloudflare proxy = enabled on this record",
+		}
+	}
+
+	// Otherwise the two sides agree (or ACM is already ISSUED). Report the real
+	// observed state honestly.
 	return Result{
-		Passed:   !failing,
-		Expected: expected,
+		Passed:   true,
+		Expected: fmt.Sprintf("%s → %s (direct, unproxied)", orDash(aws.ValidationName), orDash(aws.ValidationValue)),
 		Observed: observe(aws, cf),
 	}
 }
 
-// observe describes what we actually saw on the Cloudflare side, in the context
-// of the ACM status, so the line reads truthfully in both PASS and FAIL cases.
+// observe describes what we actually saw on the Cloudflare side for the passing
+// path, so the report line reads truthfully.
 func observe(aws AWSState, cf CFState) string {
 	switch {
 	case cf.Found && cf.Proxied:

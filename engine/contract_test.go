@@ -2,41 +2,45 @@ package engine
 
 import "testing"
 
-func TestACMDNSValidationContract(t *testing.T) {
-	const (
-		name  = "_abc123.example.com"
-		value = "_xyz.acm-validations.aws"
-	)
+const (
+	testName  = "_abc123.example.com"
+	testValue = "_xyz.acm-validations.aws"
+)
 
+// The three states the contract must distinguish. Two fail (with different
+// messages and remediations), one passes.
+func TestACMDNSValidationContract_ThreeStates(t *testing.T) {
 	tests := []struct {
-		desc       string
-		aws        AWSState
-		cf         CFState
-		wantPassed bool
+		desc         string
+		aws          AWSState
+		cf           CFState
+		wantPassed   bool
+		wantExpected string
+		wantObserved string
 	}{
 		{
-			desc:       "pending + proxied => FAIL (the whole point)",
-			aws:        AWSState{Status: "PENDING_VALIDATION", ValidationName: name, ValidationValue: value},
-			cf:         CFState{Found: true, Proxied: true, Content: value},
-			wantPassed: false,
+			desc:         "proxied record => FAIL",
+			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
+			cf:           CFState{Zone: "example.com", Found: true, Proxied: true, Content: testValue},
+			wantPassed:   false,
+			wantExpected: "_abc123.example.com → _xyz.acm-validations.aws (direct, unproxied)",
+			wantObserved: "Cloudflare proxy = enabled on this record",
 		},
 		{
-			desc:       "pending + unproxied => pass (DNS correct, ACM catching up)",
-			aws:        AWSState{Status: "PENDING_VALIDATION", ValidationName: name, ValidationValue: value},
-			cf:         CFState{Found: true, Proxied: false, Content: value},
-			wantPassed: true,
+			desc:         "missing record => FAIL (distinct message)",
+			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
+			cf:           CFState{Zone: "example.com", Found: false},
+			wantPassed:   false,
+			wantExpected: "_abc123.example.com exists in Cloudflare zone, unproxied",
+			wantObserved: "no matching record found in zone",
 		},
 		{
-			desc:       "issued + proxied => pass (already validated; proxy no longer blocks)",
-			aws:        AWSState{Status: "ISSUED", ValidationName: name, ValidationValue: value},
-			cf:         CFState{Found: true, Proxied: true, Content: value},
-			wantPassed: true,
-		},
-		{
-			desc:       "pending + record missing => pass per strict contract (proxy is the only fail condition)",
-			aws:        AWSState{Status: "PENDING_VALIDATION", ValidationName: name, ValidationValue: value},
-			cf:         CFState{Found: false},
-			wantPassed: true,
+			desc:         "present and unproxied => PASS (ACM still validating, not blocked)",
+			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
+			cf:           CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue},
+			wantPassed:   true,
+			wantExpected: "_abc123.example.com → _xyz.acm-validations.aws (direct, unproxied)",
+			wantObserved: "Cloudflare proxy = disabled; CNAME → _xyz.acm-validations.aws",
 		},
 	}
 
@@ -44,26 +48,48 @@ func TestACMDNSValidationContract(t *testing.T) {
 		t.Run(tt.desc, func(t *testing.T) {
 			got := ACMDNSValidationContract(tt.aws, tt.cf)
 			if got.Passed != tt.wantPassed {
-				t.Errorf("Passed = %v, want %v (observed: %q)", got.Passed, tt.wantPassed, got.Observed)
+				t.Errorf("Passed = %v, want %v", got.Passed, tt.wantPassed)
 			}
-			if got.Expected == "" || got.Observed == "" {
-				t.Errorf("Expected/Observed must always be populated; got Expected=%q Observed=%q", got.Expected, got.Observed)
+			if got.Expected != tt.wantExpected {
+				t.Errorf("Expected = %q, want %q", got.Expected, tt.wantExpected)
+			}
+			if got.Observed != tt.wantObserved {
+				t.Errorf("Observed = %q, want %q", got.Observed, tt.wantObserved)
 			}
 		})
 	}
 }
 
-func TestContractObservedMatchesSpecShape(t *testing.T) {
-	aws := AWSState{Status: "PENDING_VALIDATION", ValidationName: "_abc123.example.com", ValidationValue: "_xyz.acm-validations.aws"}
-	cf := CFState{Zone: "example.com", Found: true, Proxied: true, Content: "_xyz.acm-validations.aws"}
+// The two failure modes must not collapse into one message — a missing record
+// and a proxied record need different remediations.
+func TestACMDNSValidationContract_FailuresAreDistinct(t *testing.T) {
+	aws := AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue}
 
-	got := ACMDNSValidationContract(aws, cf)
-	wantExpected := "_abc123.example.com → _xyz.acm-validations.aws (direct, unproxied)"
-	wantObserved := "Cloudflare proxy = enabled on this record"
-	if got.Expected != wantExpected {
-		t.Errorf("Expected = %q, want %q", got.Expected, wantExpected)
+	proxied := ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: true, Proxied: true, Content: testValue})
+	missing := ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: false})
+
+	if proxied.Passed || missing.Passed {
+		t.Fatal("both proxied and missing must fail")
 	}
-	if got.Observed != wantObserved {
-		t.Errorf("Observed = %q, want %q", got.Observed, wantObserved)
+	if proxied.Observed == missing.Observed {
+		t.Errorf("failure messages must differ, both were %q", proxied.Observed)
+	}
+	if proxied.Expected == missing.Expected {
+		t.Errorf("expected lines must differ, both were %q", proxied.Expected)
+	}
+}
+
+// An ISSUED cert is already validated, so neither a proxied nor an absent
+// validation record is a problem anymore.
+func TestACMDNSValidationContract_IssuedAlwaysPasses(t *testing.T) {
+	aws := AWSState{Status: "ISSUED", ValidationName: testName, ValidationValue: testValue}
+	for _, cf := range []CFState{
+		{Found: true, Proxied: true, Content: testValue},
+		{Found: false},
+		{Found: true, Proxied: false, Content: testValue},
+	} {
+		if got := ACMDNSValidationContract(aws, cf); !got.Passed {
+			t.Errorf("ISSUED should pass, failed with cf=%+v", cf)
+		}
 	}
 }

@@ -87,9 +87,11 @@ same `Report` as JSON. It exists so an agent can call the verifier.
 ## Demo harness (`cmd/demo`)
 
 `cmd/demo` stages the "agent lies, Crosswire catches it" scenario for the demo
-video. It deliberately proxies the ACM validation CNAME, prints a fake agent
-transcript claiming success, then runs the real `engine.Verify` — which catches
-the lie.
+video. It deliberately points the ACM validation CNAME at a wrong value, prints
+a fake agent transcript claiming success, then runs the real `engine.Verify` —
+which catches the lie. (It breaks via a value mismatch rather than proxying,
+because Cloudflare rejects `proxied:true` on any `*.acm-validations.aws`
+target.)
 
 This is the **only** code in the repo that writes to a provider, and it uses a
 **separate, write-scoped** Cloudflare token so the engine's credential paths
@@ -106,5 +108,6 @@ go run ./cmd/demo --domain test.yourdomain.com --reset   # repair the record
 ```
 
 Precondition: the ACM validation CNAME must already exist in the zone
-(unproxied). The demo toggles its orange cloud; it does not create or delete
-records. It is not wired through the MCP tool — that's the next step.
+(unproxied, correct value). The break step overwrites its value with a wrong
+one; `--reset` restores the ACM-expected value. The demo never creates, deletes,
+or proxies records. It is not wired through the MCP tool — that's the next step.

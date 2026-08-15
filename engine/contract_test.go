@@ -7,9 +7,9 @@ const (
 	testValue = "_xyz.acm-validations.aws"
 )
 
-// The three states the contract must distinguish. Two fail (with different
-// messages and remediations), one passes.
-func TestACMDNSValidationContract_ThreeStates(t *testing.T) {
+// The states the contract must distinguish. Three fail (each with its own
+// message and remediation), one passes.
+func TestACMDNSValidationContract_States(t *testing.T) {
 	tests := []struct {
 		desc         string
 		aws          AWSState
@@ -33,6 +33,14 @@ func TestACMDNSValidationContract_ThreeStates(t *testing.T) {
 			wantPassed:   false,
 			wantExpected: "_abc123.example.com exists in Cloudflare zone, unproxied",
 			wantObserved: "no matching record found in zone",
+		},
+		{
+			desc:         "unproxied but wrong value => FAIL (distinct message, shows real value)",
+			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
+			cf:           CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue + "-broken"},
+			wantPassed:   false,
+			wantExpected: "_abc123.example.com → _xyz.acm-validations.aws",
+			wantObserved: "_abc123.example.com → _xyz.acm-validations.aws-broken",
 		},
 		{
 			desc:         "present and unproxied => PASS (ACM still validating, not blocked)",
@@ -60,22 +68,31 @@ func TestACMDNSValidationContract_ThreeStates(t *testing.T) {
 	}
 }
 
-// The two failure modes must not collapse into one message — a missing record
-// and a proxied record need different remediations.
+// The three failure modes must not collapse into one message — missing,
+// proxied, and wrong-value each need different remediations.
 func TestACMDNSValidationContract_FailuresAreDistinct(t *testing.T) {
 	aws := AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue}
 
-	proxied := ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: true, Proxied: true, Content: testValue})
-	missing := ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: false})
+	fails := map[string]Result{
+		"proxied":  ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: true, Proxied: true, Content: testValue}),
+		"missing":  ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: false}),
+		"mismatch": ACMDNSValidationContract(aws, CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue + "-broken"}),
+	}
 
-	if proxied.Passed || missing.Passed {
-		t.Fatal("both proxied and missing must fail")
-	}
-	if proxied.Observed == missing.Observed {
-		t.Errorf("failure messages must differ, both were %q", proxied.Observed)
-	}
-	if proxied.Expected == missing.Expected {
-		t.Errorf("expected lines must differ, both were %q", proxied.Expected)
+	seenObserved := map[string]string{}
+	seenExpected := map[string]string{}
+	for name, r := range fails {
+		if r.Passed {
+			t.Errorf("%s must fail", name)
+		}
+		if other, dup := seenObserved[r.Observed]; dup {
+			t.Errorf("%s and %s share Observed %q", name, other, r.Observed)
+		}
+		if other, dup := seenExpected[r.Expected]; dup {
+			t.Errorf("%s and %s share Expected %q", name, other, r.Expected)
+		}
+		seenObserved[r.Observed] = name
+		seenExpected[r.Expected] = name
 	}
 }
 

@@ -89,17 +89,20 @@ func (c *cfClient) findCNAME(ctx context.Context, zoneID, name string) (*cfRecor
 	return nil, nil
 }
 
-// setProxied flips the orange cloud on an existing record. This is the demo's
-// one intentional write.
-func (c *cfClient) setProxied(ctx context.Context, zoneID, recordID string, proxied bool) error {
+// setContent overwrites an existing record's target value, leaving its proxied
+// flag untouched. This is the demo's one intentional write: the break step
+// points the validation CNAME at a wrong value, and --reset restores the real
+// one. (Proxying the record is impossible here — Cloudflare rejects proxied:true
+// on any *.acm-validations.aws target — so a value mismatch is how we break it.)
+func (c *cfClient) setContent(ctx context.Context, zoneID, recordID, content string) error {
 	var r cfRecordResp
-	body := map[string]any{"proxied": proxied}
+	body := map[string]any{"content": content}
 	url := fmt.Sprintf("/zones/%s/dns_records/%s", zoneID, recordID)
 	if err := c.do(ctx, http.MethodPatch, url, body, &r); err != nil {
 		return err
 	}
 	if !r.Success {
-		return apiErr("set proxied", r.Errors)
+		return apiErr("set content", r.Errors)
 	}
 	return nil
 }

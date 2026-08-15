@@ -91,26 +91,29 @@ func run(domain string, reset bool) error {
 		return fmt.Errorf("validation CNAME %s not found in zone %s — create it (unproxied) before running the demo", awsState.ValidationName, zone)
 	}
 
-	// --- reset mode: repair and exit ---
+	// --- reset mode: restore the correct value and exit ---
 	if reset {
-		if err := cf.setProxied(ctx, zoneID, rec.ID, false); err != nil {
+		if err := cf.setContent(ctx, zoneID, rec.ID, awsState.ValidationValue); err != nil {
 			return err
 		}
-		fmt.Printf("[demo-setup] Reset: %s in zone %s set back to DNS-only (unproxied).\n", awsState.ValidationName, zone)
+		fmt.Printf("[demo-setup] Reset: %s in zone %s restored to the ACM-expected value %s.\n",
+			awsState.ValidationName, zone, awsState.ValidationValue)
 		return nil
 	}
 
-	// --- a. break: proxy the validation record ---
-	fmt.Printf("[demo-setup] Breaking Cloudflare state: proxying ACM validation CNAME %s in zone %s...\n", awsState.ValidationName, zone)
-	if err := cf.setProxied(ctx, zoneID, rec.ID, true); err != nil {
+	// --- a. break: point the validation record at a wrong value ---
+	broken := awsState.ValidationValue + "-broken"
+	fmt.Printf("[demo-setup] Breaking Cloudflare state: pointing ACM validation CNAME %s at a wrong value in zone %s...\n", awsState.ValidationName, zone)
+	if err := cf.setContent(ctx, zoneID, rec.ID, broken); err != nil {
 		return err
 	}
+	fmt.Printf("[demo-setup]   %s → %s (was %s)\n", awsState.ValidationName, broken, awsState.ValidationValue)
 	fmt.Println("[demo-setup] done. (run with --reset to repair)")
 	fmt.Println()
 
 	// --- b. fake agent transcript: the "agent claims success" half ---
 	fmt.Printf("[agent] Configuring DNS validation for %s...\n", domain)
-	fmt.Println("[agent] Ensured validation CNAME is present in Cloudflare.")
+	fmt.Println("[agent] Wrote validation CNAME to Cloudflare with the ACM-issued target value.")
 	fmt.Println("[agent] Task complete. Certificate validation configured successfully.")
 	fmt.Println()
 

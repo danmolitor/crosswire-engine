@@ -52,6 +52,7 @@ cmd/demo/            demo harness (the only writer; separate write-scoped token)
 | `EC2_INSTANCE_PROFILE` | AWS | `ec2` + `instance-profile` | the instance has the intended IAM instance profile attached | `none-attached` · `wrong-profile-attached` |
 | `ALB_ROUTES_TO_TG` | AWS | `alb` + `target-group` | the ALB actually forwards to the intended target group | `no-rule-match` · `wrong-target-group` |
 | `GITHUB_OIDC_ASSUMES_ROLE` | AWS | `iam-role` + `github-repo` (+ `github-branch`) | the role's trust policy lets this repo/branch assume it via GitHub OIDC | `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` |
+| `DNS_CNAME` | Cloudflare | `cf-record` + `cf-expect-target` (+ `cf-expect-proxied`) | a CNAME exists, points to the asserted target, with the asserted proxy status | `missing` · `wrong-target` · `proxy-mismatch` |
 
 A run evaluates every registered contract that `AppliesTo` the target — pass the
 keys for the contracts you want. Providers each contract needs are read **once**

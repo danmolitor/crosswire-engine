@@ -40,9 +40,12 @@ func main() {
 		"target-group":     fs.String("target-group", "", "target group name — ALB_ROUTES_TO_TG (with --alb)"),
 		"ec2":              fs.String("ec2", "", "EC2 instance id or Name — EC2_INSTANCE_PROFILE (with --instance-profile)"),
 		"instance-profile": fs.String("instance-profile", "", "intended IAM instance profile — EC2_INSTANCE_PROFILE (with --ec2)"),
-		"iam-role":         fs.String("iam-role", "", "IAM role name — GITHUB_OIDC_ASSUMES_ROLE (with --github-repo)"),
-		"github-repo":      fs.String("github-repo", "", "org/repo — GITHUB_OIDC_ASSUMES_ROLE (with --iam-role)"),
-		"github-branch":    fs.String("github-branch", "", "optional branch to check for GITHUB_OIDC_ASSUMES_ROLE"),
+		"iam-role":          fs.String("iam-role", "", "IAM role name — GITHUB_OIDC_ASSUMES_ROLE (with --github-repo)"),
+		"github-repo":       fs.String("github-repo", "", "org/repo — GITHUB_OIDC_ASSUMES_ROLE (with --iam-role)"),
+		"github-branch":     fs.String("github-branch", "", "optional branch to check for GITHUB_OIDC_ASSUMES_ROLE"),
+		"cf-record":         fs.String("cf-record", "", "Cloudflare CNAME name — DNS_CNAME (with --cf-expect-target)"),
+		"cf-expect-target":  fs.String("cf-expect-target", "", "asserted CNAME target — DNS_CNAME"),
+		"cf-expect-proxied": fs.String("cf-expect-proxied", "", "optional asserted proxy status (true|false) — DNS_CNAME"),
 	}
 	_ = fs.Parse(os.Args[2:])
 

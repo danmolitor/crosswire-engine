@@ -27,5 +27,6 @@ func init() {
 		hasInstanceProfileContract{},
 		routesToContract{},
 		assumesRoleContract{},
+		dnsCnameContract{},
 	)
 }

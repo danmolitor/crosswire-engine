@@ -55,9 +55,13 @@ const (
 	FailureWrongTargetGrp  FailureMode = "wrong-target-group" // rules forward elsewhere
 
 	// GITHUB_OIDC_ASSUMES_ROLE modes.
-	FailureProviderNotConfigured FailureMode = "provider-not-configured"    // no GitHub OIDC trust at all
-	FailureTrustMissingRepo      FailureMode = "trust-policy-missing-repo"  // OIDC present, repo not covered
-	FailureWrongBranchScope      FailureMode = "wrong-branch-scope"         // repo covered, branch not
+	FailureProviderNotConfigured FailureMode = "provider-not-configured"   // no GitHub OIDC trust at all
+	FailureTrustMissingRepo      FailureMode = "trust-policy-missing-repo" // OIDC present, repo not covered
+	FailureWrongBranchScope      FailureMode = "wrong-branch-scope"        // repo covered, branch not
+
+	// DNS_CNAME modes (missing is shared with ACM_DNS_VALIDATION).
+	FailureWrongTarget   FailureMode = "wrong-target"   // record points elsewhere
+	FailureProxyMismatch FailureMode = "proxy-mismatch" // proxy status not as asserted
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

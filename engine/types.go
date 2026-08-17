@@ -42,9 +42,22 @@ const (
 	FailureMismatch FailureMode = "mismatch" // record exists, unproxied, wrong value
 
 	// ACM_SNI_ATTACHMENT modes.
-	FailureListenerMissing FailureMode = "listener-missing"    // ALB has no HTTPS listener
-	FailureNotAttached     FailureMode = "not-attached"        // HTTPS listener has no certs
-	FailureWrongCert       FailureMode = "wrong-cert-serving"  // a different cert is attached instead
+	FailureListenerMissing FailureMode = "listener-missing"   // ALB has no HTTPS listener
+	FailureNotAttached     FailureMode = "not-attached"       // HTTPS listener has no certs
+	FailureWrongCert       FailureMode = "wrong-cert-serving" // a different cert is attached instead
+
+	// EC2_INSTANCE_PROFILE modes.
+	FailureNoneAttached FailureMode = "none-attached"           // no instance profile attached
+	FailureWrongProfile FailureMode = "wrong-profile-attached"  // a different profile is attached
+
+	// ALB_ROUTES_TO_TG modes.
+	FailureNoRuleMatch     FailureMode = "no-rule-match"      // no listener rule forwards anywhere
+	FailureWrongTargetGrp  FailureMode = "wrong-target-group" // rules forward elsewhere
+
+	// GITHUB_OIDC_ASSUMES_ROLE modes.
+	FailureProviderNotConfigured FailureMode = "provider-not-configured"    // no GitHub OIDC trust at all
+	FailureTrustMissingRepo      FailureMode = "trust-policy-missing-repo"  // OIDC present, repo not covered
+	FailureWrongBranchScope      FailureMode = "wrong-branch-scope"         // repo covered, branch not
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

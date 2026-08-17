@@ -45,14 +45,17 @@ cmd/demo/            demo harness (the only writer; separate write-scoped token)
 
 ## Contracts
 
-| Name | Providers | Verifies | Failure modes |
-|------|-----------|----------|---------------|
-| `ACM_DNS_VALIDATION` | AWS → Cloudflare | the ACM validation CNAME exists in Cloudflare, unproxied, correct value | `missing` · `proxied` · `mismatch` |
-| `ACM_SNI_ATTACHMENT` | AWS only | the cert's ARN is actually on an ALB's HTTPS listener (issued ≠ serving) | `listener-missing` · `not-attached` · `wrong-cert-serving` |
+| Name | Providers | Target keys | Verifies | Failure modes |
+|------|-----------|-------------|----------|---------------|
+| `ACM_DNS_VALIDATION` | AWS → Cloudflare | `domain` | validation CNAME exists in Cloudflare, unproxied, correct value | `missing` · `proxied` · `mismatch` |
+| `ACM_SNI_ATTACHMENT` | AWS | `domain` + `alb` | the cert's ARN is actually on an ALB's HTTPS listener (issued ≠ serving) | `listener-missing` · `not-attached` · `wrong-cert-serving` |
+| `EC2_INSTANCE_PROFILE` | AWS | `ec2` + `instance-profile` | the instance has the intended IAM instance profile attached | `none-attached` · `wrong-profile-attached` |
+| `ALB_ROUTES_TO_TG` | AWS | `alb` + `target-group` | the ALB actually forwards to the intended target group | `no-rule-match` · `wrong-target-group` |
+| `GITHUB_OIDC_ASSUMES_ROLE` | AWS | `iam-role` + `github-repo` (+ `github-branch`) | the role's trust policy lets this repo/branch assume it via GitHub OIDC | `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` |
 
-A run evaluates every registered contract that `AppliesTo` the target: `--domain`
-alone runs `ACM_DNS_VALIDATION`; adding `--alb` also runs `ACM_SNI_ATTACHMENT`.
-Providers each contract needs are read **once** and shared across contracts.
+A run evaluates every registered contract that `AppliesTo` the target — pass the
+keys for the contracts you want. Providers each contract needs are read **once**
+and shared across contracts (e.g. one ACM read serves both ACM contracts).
 
 Nothing in this module writes to any provider. No credential it uses has
 modify permissions.

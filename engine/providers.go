@@ -8,7 +8,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 )
 
 // Providers holds the read-only provider handles for one Verify run. Each
@@ -51,11 +53,17 @@ func (p *Providers) health(needed map[string]bool) []ProviderRead {
 type AWSProvider struct {
 	cfg     aws.Config
 	elb     *elasticloadbalancingv2.Client
+	ec2     *ec2.Client
+	iam     *iam.Client
 	initErr error
 
-	certs   map[string]awsCertMemo
-	albs    map[string]awsALBMemo
-	readErr error // first hard read error (auth/API), for health
+	certs     map[string]awsCertMemo
+	albs      map[string]awsALBMemo
+	routings  map[string]awsRoutingMemo
+	tgs       map[string]awsTGMemo
+	instances map[string]awsInstanceMemo
+	roles     map[string]awsRoleMemo
+	readErr   error // first hard read error (auth/API), for health
 }
 
 type awsCertMemo struct {
@@ -66,9 +74,32 @@ type awsALBMemo struct {
 	st  ALBState
 	err error
 }
+type awsRoutingMemo struct {
+	st  RoutingState
+	err error
+}
+type awsTGMemo struct {
+	st  TargetGroupState
+	err error
+}
+type awsInstanceMemo struct {
+	st  EC2State
+	err error
+}
+type awsRoleMemo struct {
+	st  RoleState
+	err error
+}
 
 func newAWSProvider(ctx context.Context) *AWSProvider {
-	p := &AWSProvider{certs: map[string]awsCertMemo{}, albs: map[string]awsALBMemo{}}
+	p := &AWSProvider{
+		certs:     map[string]awsCertMemo{},
+		albs:      map[string]awsALBMemo{},
+		routings:  map[string]awsRoutingMemo{},
+		tgs:       map[string]awsTGMemo{},
+		instances: map[string]awsInstanceMemo{},
+		roles:     map[string]awsRoleMemo{},
+	}
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
 		p.initErr = fmt.Errorf("load AWS credentials (~/.aws / env): %w", err)
@@ -79,6 +110,8 @@ func newAWSProvider(ctx context.Context) *AWSProvider {
 	}
 	p.cfg = cfg
 	p.elb = elasticloadbalancingv2.NewFromConfig(cfg)
+	p.ec2 = ec2.NewFromConfig(cfg)
+	p.iam = iam.NewFromConfig(cfg)
 	return p
 }
 
@@ -106,6 +139,62 @@ func (p *AWSProvider) ALB(ctx context.Context, name string) (ALBState, error) {
 	}
 	st, err := ReadALB(ctx, p.elb, name)
 	p.albs[name] = awsALBMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// Instance returns EC2 state for a ref (instance-id or Name tag), memoized.
+func (p *AWSProvider) Instance(ctx context.Context, ref string) (EC2State, error) {
+	if p.initErr != nil {
+		return EC2State{}, p.initErr
+	}
+	if m, ok := p.instances[ref]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadEC2(ctx, p.ec2, ref)
+	p.instances[ref] = awsInstanceMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// Routing returns the set of target groups an ALB forwards to, memoized.
+func (p *AWSProvider) Routing(ctx context.Context, albName string) (RoutingState, error) {
+	if p.initErr != nil {
+		return RoutingState{}, p.initErr
+	}
+	if m, ok := p.routings[albName]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadALBRouting(ctx, p.elb, albName)
+	p.routings[albName] = awsRoutingMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// TargetGroup resolves a target group by name, memoized.
+func (p *AWSProvider) TargetGroup(ctx context.Context, name string) (TargetGroupState, error) {
+	if p.initErr != nil {
+		return TargetGroupState{}, p.initErr
+	}
+	if m, ok := p.tgs[name]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadTargetGroup(ctx, p.elb, name)
+	p.tgs[name] = awsTGMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// Role returns an IAM role's trust policy, memoized.
+func (p *AWSProvider) Role(ctx context.Context, name string) (RoleState, error) {
+	if p.initErr != nil {
+		return RoleState{}, p.initErr
+	}
+	if m, ok := p.roles[name]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadRole(ctx, p.iam, name)
+	p.roles[name] = awsRoleMemo{st, err}
 	p.note(err)
 	return st, err
 }

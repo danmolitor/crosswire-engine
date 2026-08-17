@@ -24,5 +24,8 @@ func init() {
 	registry = append(registry,
 		dnsValidationContract{},
 		sniAttachmentContract{},
+		hasInstanceProfileContract{},
+		routesToContract{},
+		assumesRoleContract{},
 	)
 }

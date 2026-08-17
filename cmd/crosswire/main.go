@@ -33,18 +33,28 @@ func main() {
 	}
 
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
-	domain := fs.String("domain", "", "domain whose ACM cert + Cloudflare DNS to verify")
-	albName := fs.String("alb", "", "ALB name — enables the ACM_SNI_ATTACHMENT contract")
+	// Each flag feeds the target; a contract runs only when its keys are present.
+	flags := map[string]*string{
+		"domain":           fs.String("domain", "", "cert domain — ACM_DNS_VALIDATION (+ ACM_SNI_ATTACHMENT with --alb)"),
+		"alb":              fs.String("alb", "", "ALB name — ACM_SNI_ATTACHMENT (with --domain), ALB_ROUTES_TO_TG (with --target-group)"),
+		"target-group":     fs.String("target-group", "", "target group name — ALB_ROUTES_TO_TG (with --alb)"),
+		"ec2":              fs.String("ec2", "", "EC2 instance id or Name — EC2_INSTANCE_PROFILE (with --instance-profile)"),
+		"instance-profile": fs.String("instance-profile", "", "intended IAM instance profile — EC2_INSTANCE_PROFILE (with --ec2)"),
+		"iam-role":         fs.String("iam-role", "", "IAM role name — GITHUB_OIDC_ASSUMES_ROLE (with --github-repo)"),
+		"github-repo":      fs.String("github-repo", "", "org/repo — GITHUB_OIDC_ASSUMES_ROLE (with --iam-role)"),
+		"github-branch":    fs.String("github-branch", "", "optional branch to check for GITHUB_OIDC_ASSUMES_ROLE"),
+	}
 	_ = fs.Parse(os.Args[2:])
 
-	if *domain == "" {
+	target := engine.Target{}
+	for k, v := range flags {
+		if *v != "" {
+			target[k] = *v
+		}
+	}
+	if len(target) == 0 {
 		usage()
 		os.Exit(2)
-	}
-
-	target := engine.Target{"domain": *domain}
-	if *albName != "" {
-		target["alb"] = *albName
 	}
 
 	rep, err := engine.Verify(target)
@@ -116,5 +126,6 @@ func exitCode(s engine.Status) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: crosswire verify --domain <domain> [--alb <alb-name>]")
+	fmt.Fprintln(os.Stderr, "usage: crosswire verify [--domain d] [--alb a] [--target-group tg] [--ec2 i] [--instance-profile p] [--iam-role r] [--github-repo org/repo] [--github-branch b]")
+	fmt.Fprintln(os.Stderr, "  contracts run based on which flags you provide")
 }

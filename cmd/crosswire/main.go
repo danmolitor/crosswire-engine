@@ -17,10 +17,16 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/joho/godotenv"
+
 	"crosswire/engine"
 )
 
 func main() {
+	// Load .env from the working dir if present; real environment variables
+	// already set take precedence (Load does not override).
+	_ = godotenv.Load()
+
 	if len(os.Args) < 2 || os.Args[1] != "verify" {
 		usage()
 		os.Exit(2)

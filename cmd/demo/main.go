@@ -21,13 +21,18 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/joho/godotenv"
 
 	"crosswire/engine"
 )
 
 func main() {
+	// Load .env from the working dir if present; real environment variables
+	// already set take precedence (Load does not override).
+	_ = godotenv.Load()
+
 	domain := flag.String("domain", "", "target domain whose ACM validation record to break/verify")
-	reset := flag.Bool("reset", false, "un-proxy the record and exit (repairs the demo target)")
+	reset := flag.Bool("reset", false, "restore the record to the ACM-expected value and exit (repairs the demo target)")
 	flag.Parse()
 
 	if *domain == "" {

@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/joho/godotenv"
+
 	"crosswire/engine"
 )
 
@@ -38,6 +40,10 @@ type rpcError struct {
 }
 
 func main() {
+	// Load .env from the working dir if present; real environment variables
+	// already set take precedence (Load does not override).
+	_ = godotenv.Load()
+
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	out := bufio.NewWriter(os.Stdout)

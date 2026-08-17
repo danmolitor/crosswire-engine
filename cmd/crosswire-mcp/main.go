@@ -135,8 +135,12 @@ func callTool(params json.RawMessage) map[string]any {
 		return textResult(true, "verify failed: "+err.Error())
 	}
 
+	// A completed verification is a successful tool call regardless of verdict;
+	// the JSON carries the real status. Flag isError only on FAIL so an
+	// agent-loop reacts to a genuine contract break, not an UNKNOWN it should
+	// investigate rather than treat as a tool error.
 	b, _ := json.MarshalIndent(rep, "", "  ")
-	return textResult(!rep.Passed, string(b))
+	return textResult(rep.OverallStatus == engine.StatusFail, string(b))
 }
 
 func textResult(isError bool, text string) map[string]any {

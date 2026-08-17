@@ -11,9 +11,34 @@
 // only zone:read and dns:read.
 package engine
 
+import "time"
+
 // ContractACMDNSValidation is the machine-readable name of the one contract
 // this MVP checks.
 const ContractACMDNSValidation = "ACM_DNS_VALIDATION"
+
+// Status is the three-valued verdict of a check. Unknown means "could not be
+// determined" — a provider was unreadable, or the contract couldn't reach a
+// verdict from valid data. Unknown is never silently coerced to Pass.
+type Status string
+
+const (
+	StatusPass    Status = "PASS"
+	StatusFail    Status = "FAIL"
+	StatusUnknown Status = "UNKNOWN"
+)
+
+// FailureMode names which way a contract failed, so callers (agents,
+// dashboards, CI) don't have to parse the prose in Observed. Empty unless the
+// status is Fail.
+type FailureMode string
+
+const (
+	FailureNone     FailureMode = ""
+	FailureMissing  FailureMode = "missing"  // validation record absent from DNS
+	FailureProxied  FailureMode = "proxied"  // record exists but is orange-clouded
+	FailureMismatch FailureMode = "mismatch" // record exists, unproxied, wrong value
+)
 
 // AWSState is what the AWS reader observes about an ACM certificate for a
 // domain. It is read-only: a snapshot of what ACM currently reports.
@@ -44,26 +69,76 @@ type CFState struct {
 	Content string `json:"content"`
 }
 
-// Result is the verdict of a single contract: did the two observed states
-// agree? Expected and Observed are human-readable and always populated, whether
-// the contract passed or failed, so a report is honest either way.
+// Result is one contract's verdict over already-read, valid provider state.
+// The orchestrator (Verify) is responsible for provider readability; a contract
+// only ever sees data it can trust. Status is normally Pass or Fail, but a
+// contract may return Unknown if it genuinely can't decide — never Pass by
+// default. Expected and Observed are always populated so a report is honest
+// either way; FailureMode is set only on Fail.
 type Result struct {
-	Passed   bool   `json:"passed"`
-	Expected string `json:"expected"`
-	Observed string `json:"observed"`
+	Status      Status      `json:"status"`
+	FailureMode FailureMode `json:"failure_mode,omitempty"`
+	Expected    string      `json:"expected"`
+	Observed    string      `json:"observed"`
 }
 
-// Report is the full output of Verify — everything a caller needs to render a
-// PASS/FAIL, in any surface (CLI text, MCP JSON, CI annotation).
+// ContractResult is one contract's entry in a Report.
+type ContractResult struct {
+	Contract    string            `json:"contract"`
+	Status      Status            `json:"status"`
+	FailureMode FailureMode       `json:"failure_mode,omitempty"`
+	Expected    string            `json:"expected,omitempty"`
+	Observed    string            `json:"observed,omitempty"`
+	Reason      string            `json:"reason,omitempty"`  // why Unknown, when it is
+	Context     map[string]string `json:"context,omitempty"` // small contract-specific facts (e.g. acm_status)
+}
+
+// ProviderRead records whether a provider's current state could be read at all.
+// An unreadable provider is recorded here, never skipped silently — its truth
+// is simply currently unknown.
+type ProviderRead struct {
+	Provider string `json:"provider"`
+	Readable bool   `json:"readable"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// Report is the full output of Verify: an overall status plus every contract's
+// individual outcome (not just the worst one) and the read-state of every
+// provider consulted.
 type Report struct {
-	Domain    string `json:"domain"`
-	Contract  string `json:"contract"`
-	Passed    bool   `json:"passed"`
-	Expected  string `json:"expected"`
-	Observed  string `json:"observed"`
-	ACMStatus string `json:"acm_status"`
-	// AWS and Cloudflare carry the raw observed state, for callers (agents,
-	// dashboards) that want the underlying facts rather than just the verdict.
-	AWS AWSState `json:"aws"`
-	CF  CFState  `json:"cloudflare"`
+	Domain        string           `json:"domain"`
+	OverallStatus Status           `json:"overall_status"`
+	Results       []ContractResult `json:"results"`
+	Providers     []ProviderRead   `json:"providers"`
+	CheckedAt     time.Time        `json:"checked_at"`
+}
+
+// First returns the primary contract result. With a single contract today this
+// is Results[0]; ok is false only if no contract ran.
+func (r Report) First() (ContractResult, bool) {
+	if len(r.Results) == 0 {
+		return ContractResult{}, false
+	}
+	return r.Results[0], true
+}
+
+// overall folds per-contract results into a single status: Fail if any failed,
+// else Unknown if any is unknown (or none ran), else Pass.
+func overall(results []ContractResult) Status {
+	if len(results) == 0 {
+		return StatusUnknown
+	}
+	hasUnknown := false
+	for _, r := range results {
+		switch r.Status {
+		case StatusFail:
+			return StatusFail
+		case StatusUnknown:
+			hasUnknown = true
+		}
+	}
+	if hasUnknown {
+		return StatusUnknown
+	}
+	return StatusPass
 }

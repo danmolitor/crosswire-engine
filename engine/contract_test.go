@@ -1,6 +1,10 @@
 package engine
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+)
 
 const (
 	testName  = "_abc123.example.com"
@@ -8,13 +12,14 @@ const (
 )
 
 // The states the contract must distinguish. Three fail (each with its own
-// message and remediation), one passes.
+// failure mode, message and remediation), one passes.
 func TestACMDNSValidationContract_States(t *testing.T) {
 	tests := []struct {
 		desc         string
 		aws          AWSState
 		cf           CFState
-		wantPassed   bool
+		wantStatus   Status
+		wantMode     FailureMode
 		wantExpected string
 		wantObserved string
 	}{
@@ -22,31 +27,35 @@ func TestACMDNSValidationContract_States(t *testing.T) {
 			desc:         "proxied record => FAIL",
 			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
 			cf:           CFState{Zone: "example.com", Found: true, Proxied: true, Content: testValue},
-			wantPassed:   false,
+			wantStatus:   StatusFail,
+			wantMode:     FailureProxied,
 			wantExpected: "_abc123.example.com → _xyz.acm-validations.aws (direct, unproxied)",
 			wantObserved: "Cloudflare proxy = enabled on this record",
 		},
 		{
-			desc:         "missing record => FAIL (distinct message)",
+			desc:         "missing record => FAIL",
 			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
 			cf:           CFState{Zone: "example.com", Found: false},
-			wantPassed:   false,
+			wantStatus:   StatusFail,
+			wantMode:     FailureMissing,
 			wantExpected: "_abc123.example.com exists in Cloudflare zone, unproxied",
 			wantObserved: "no matching record found in zone",
 		},
 		{
-			desc:         "unproxied but wrong value => FAIL (distinct message, shows real value)",
+			desc:         "unproxied but wrong value => FAIL (shows real value)",
 			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
 			cf:           CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue + "-broken"},
-			wantPassed:   false,
+			wantStatus:   StatusFail,
+			wantMode:     FailureMismatch,
 			wantExpected: "_abc123.example.com → _xyz.acm-validations.aws",
 			wantObserved: "_abc123.example.com → _xyz.acm-validations.aws-broken",
 		},
 		{
-			desc:         "present and unproxied => PASS (ACM still validating, not blocked)",
+			desc:         "present and unproxied => PASS",
 			aws:          AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
 			cf:           CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue},
-			wantPassed:   true,
+			wantStatus:   StatusPass,
+			wantMode:     FailureNone,
 			wantExpected: "_abc123.example.com → _xyz.acm-validations.aws (direct, unproxied)",
 			wantObserved: "Cloudflare proxy = disabled; CNAME → _xyz.acm-validations.aws",
 		},
@@ -55,8 +64,11 @@ func TestACMDNSValidationContract_States(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.desc, func(t *testing.T) {
 			got := ACMDNSValidationContract(tt.aws, tt.cf)
-			if got.Passed != tt.wantPassed {
-				t.Errorf("Passed = %v, want %v", got.Passed, tt.wantPassed)
+			if got.Status != tt.wantStatus {
+				t.Errorf("Status = %q, want %q", got.Status, tt.wantStatus)
+			}
+			if got.FailureMode != tt.wantMode {
+				t.Errorf("FailureMode = %q, want %q", got.FailureMode, tt.wantMode)
 			}
 			if got.Expected != tt.wantExpected {
 				t.Errorf("Expected = %q, want %q", got.Expected, tt.wantExpected)
@@ -68,8 +80,8 @@ func TestACMDNSValidationContract_States(t *testing.T) {
 	}
 }
 
-// The three failure modes must not collapse into one message — missing,
-// proxied, and wrong-value each need different remediations.
+// The three failure modes must not collapse into one — each needs a distinct
+// mode, message, and remediation.
 func TestACMDNSValidationContract_FailuresAreDistinct(t *testing.T) {
 	aws := AWSState{Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue}
 
@@ -80,19 +92,19 @@ func TestACMDNSValidationContract_FailuresAreDistinct(t *testing.T) {
 	}
 
 	seenObserved := map[string]string{}
-	seenExpected := map[string]string{}
+	seenMode := map[FailureMode]string{}
 	for name, r := range fails {
-		if r.Passed {
-			t.Errorf("%s must fail", name)
+		if r.Status != StatusFail {
+			t.Errorf("%s must fail, got %q", name, r.Status)
 		}
 		if other, dup := seenObserved[r.Observed]; dup {
 			t.Errorf("%s and %s share Observed %q", name, other, r.Observed)
 		}
-		if other, dup := seenExpected[r.Expected]; dup {
-			t.Errorf("%s and %s share Expected %q", name, other, r.Expected)
+		if other, dup := seenMode[r.FailureMode]; dup {
+			t.Errorf("%s and %s share FailureMode %q", name, other, r.FailureMode)
 		}
 		seenObserved[r.Observed] = name
-		seenExpected[r.Expected] = name
+		seenMode[r.FailureMode] = name
 	}
 }
 
@@ -105,8 +117,67 @@ func TestACMDNSValidationContract_IssuedAlwaysPasses(t *testing.T) {
 		{Found: false},
 		{Found: true, Proxied: false, Content: testValue},
 	} {
-		if got := ACMDNSValidationContract(aws, cf); !got.Passed {
-			t.Errorf("ISSUED should pass, failed with cf=%+v", cf)
+		if got := ACMDNSValidationContract(aws, cf); got.Status != StatusPass {
+			t.Errorf("ISSUED should pass, got %q with cf=%+v", got.Status, cf)
 		}
+	}
+}
+
+func TestOverall(t *testing.T) {
+	res := func(s Status) ContractResult { return ContractResult{Status: s} }
+	tests := []struct {
+		desc string
+		in   []ContractResult
+		want Status
+	}{
+		{"empty => unknown", nil, StatusUnknown},
+		{"all pass => pass", []ContractResult{res(StatusPass), res(StatusPass)}, StatusPass},
+		{"any fail => fail", []ContractResult{res(StatusPass), res(StatusFail), res(StatusUnknown)}, StatusFail},
+		{"unknown but no fail => unknown", []ContractResult{res(StatusPass), res(StatusUnknown)}, StatusUnknown},
+	}
+	for _, tt := range tests {
+		if got := overall(tt.in); got != tt.want {
+			t.Errorf("%s: overall = %q, want %q", tt.desc, got, tt.want)
+		}
+	}
+}
+
+// An unreadable provider or unmet precondition must yield Unknown with a
+// reason — never Pass, never a silent skip.
+func TestEvalACMDNS_UnknownNeverPass(t *testing.T) {
+	good := AWSState{Found: true, Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue}
+	cfGood := CFState{Found: true, Proxied: false, Content: testValue}
+
+	tests := []struct {
+		desc   string
+		aws    AWSState
+		awsErr error
+		cf     CFState
+		cfErr  error
+		reason string
+	}{
+		{"aws unreadable", AWSState{}, errors.New("boom"), cfGood, nil, "could not read AWS"},
+		{"cert not found", AWSState{Found: false}, nil, cfGood, nil, "no ACM certificate found"},
+		{"no validation record", AWSState{Found: true, ValidationName: ""}, nil, cfGood, nil, "no DNS validation record"},
+		{"cloudflare unreadable", good, nil, CFState{}, errors.New("token bad"), "could not read Cloudflare"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			cr := evalACMDNS("example.com", tt.aws, tt.awsErr, tt.cf, tt.cfErr)
+			if cr.Status != StatusUnknown {
+				t.Fatalf("Status = %q, want UNKNOWN", cr.Status)
+			}
+			if cr.Reason == "" {
+				t.Errorf("Unknown result must carry a reason")
+			}
+			if !strings.Contains(cr.Reason, tt.reason) {
+				t.Errorf("Reason = %q, want it to mention %q", cr.Reason, tt.reason)
+			}
+		})
+	}
+
+	// Sanity: with everything readable and valid, it evaluates to a real verdict.
+	if cr := evalACMDNS("example.com", good, nil, cfGood, nil); cr.Status != StatusPass {
+		t.Errorf("readable+valid should evaluate; got %q (%s)", cr.Status, cr.Reason)
 	}
 }

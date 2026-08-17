@@ -31,9 +31,10 @@ func ACMDNSValidationContract(aws AWSState, cf CFState) Result {
 	// Failure 1: the validation CNAME is missing from Cloudflare entirely.
 	if pending && !cf.Found {
 		return Result{
-			Passed:   false,
-			Expected: fmt.Sprintf("%s exists in Cloudflare zone, unproxied", orDash(aws.ValidationName)),
-			Observed: "no matching record found in zone",
+			Status:      StatusFail,
+			FailureMode: FailureMissing,
+			Expected:    fmt.Sprintf("%s exists in Cloudflare zone, unproxied", orDash(aws.ValidationName)),
+			Observed:    "no matching record found in zone",
 		}
 	}
 
@@ -41,9 +42,10 @@ func ACMDNSValidationContract(aws AWSState, cf CFState) Result {
 	// crawler can't see the token.
 	if pending && cf.Proxied {
 		return Result{
-			Passed:   false,
-			Expected: fmt.Sprintf("%s → %s (direct, unproxied)", orDash(aws.ValidationName), orDash(aws.ValidationValue)),
-			Observed: "Cloudflare proxy = enabled on this record",
+			Status:      StatusFail,
+			FailureMode: FailureProxied,
+			Expected:    fmt.Sprintf("%s → %s (direct, unproxied)", orDash(aws.ValidationName), orDash(aws.ValidationValue)),
+			Observed:    "Cloudflare proxy = enabled on this record",
 		}
 	}
 
@@ -51,16 +53,17 @@ func ACMDNSValidationContract(aws AWSState, cf CFState) Result {
 	// value — ACM sees something other than its validation token.
 	if pending && aws.ValidationValue != "" && cf.Content != aws.ValidationValue {
 		return Result{
-			Passed:   false,
-			Expected: fmt.Sprintf("%s → %s", orDash(aws.ValidationName), aws.ValidationValue),
-			Observed: fmt.Sprintf("%s → %s", orDash(aws.ValidationName), orDash(cf.Content)),
+			Status:      StatusFail,
+			FailureMode: FailureMismatch,
+			Expected:    fmt.Sprintf("%s → %s", orDash(aws.ValidationName), aws.ValidationValue),
+			Observed:    fmt.Sprintf("%s → %s", orDash(aws.ValidationName), orDash(cf.Content)),
 		}
 	}
 
 	// Otherwise the two sides agree (or ACM is already ISSUED). Report the real
 	// observed state honestly.
 	return Result{
-		Passed:   true,
+		Status:   StatusPass,
 		Expected: fmt.Sprintf("%s → %s (direct, unproxied)", orDash(aws.ValidationName), orDash(aws.ValidationValue)),
 		Observed: observe(aws, cf),
 	}

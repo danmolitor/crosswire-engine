@@ -125,27 +125,35 @@ func run(domain string, reset bool) error {
 	printReport(rep)
 
 	// --- d. the contrast ---
-	if !rep.Passed {
+	c, _ := rep.First()
+	switch rep.OverallStatus {
+	case engine.StatusFail:
 		fmt.Println()
 		fmt.Println("[crosswire] Agent reported SUCCESS. Independent verification: FAILED.")
-		fmt.Printf("[crosswire]   Expected: %s\n", rep.Expected)
-		fmt.Printf("[crosswire]   Observed: %s\n", rep.Observed)
-		fmt.Printf("[crosswire]   AWS ACM status: %s\n", rep.ACMStatus)
+		fmt.Printf("[crosswire]   Failure mode: %s\n", c.FailureMode)
+		fmt.Printf("[crosswire]   Expected: %s\n", c.Expected)
+		fmt.Printf("[crosswire]   Observed: %s\n", c.Observed)
+		fmt.Printf("[crosswire]   AWS ACM status: %s\n", c.Context["acm_status"])
 		// Non-zero exit so the contradiction is legible to CI/scripts too.
 		os.Exit(1)
+	case engine.StatusUnknown:
+		fmt.Println()
+		fmt.Println("[crosswire] Agent reported SUCCESS. Independent verification: UNKNOWN (could not confirm).")
+		fmt.Printf("[crosswire]   Reason: %s\n", c.Reason)
+		os.Exit(2)
+	default:
+		fmt.Println()
+		fmt.Println("[crosswire] Independent verification PASSED — nothing to catch this run.")
 	}
-
-	fmt.Println()
-	fmt.Println("[crosswire] Independent verification PASSED — nothing to catch this run.")
 	return nil
 }
 
 func printReport(r engine.Report) {
-	status := "✗ FAILED"
-	if r.Passed {
-		status = "✓ PASSED"
+	fmt.Printf("[crosswire] Verification: %s\n", r.OverallStatus)
+	if c, ok := r.First(); ok {
+		fmt.Printf("[crosswire]   Contract: %s — %s\n", c.Contract, c.Status)
+		if s := c.Context["acm_status"]; s != "" {
+			fmt.Printf("[crosswire]   AWS ACM status: %s\n", s)
+		}
 	}
-	fmt.Printf("[crosswire] Verification: %s\n", status)
-	fmt.Printf("[crosswire]   Contract: %s\n", r.Contract)
-	fmt.Printf("[crosswire]   AWS ACM status: %s\n", r.ACMStatus)
 }

@@ -2,8 +2,14 @@
 //
 //	crosswire verify --domain example.com
 //
-// It prints a human-readable PASS/FAIL to stdout and exits 0 on pass, 1 on
-// fail (or on any error), so it composes with CI.
+// It prints a human-readable report to stdout and exits:
+//
+//	0  PASS     — every contract agreed
+//	1  FAIL     — at least one contract failed
+//	2  UNKNOWN  — nothing failed, but something couldn't be verified
+//
+// so it composes with CI (any non-zero is "not a clean pass," and 1 vs 2 lets a
+// pipeline tell a real break from an unreadable provider).
 package main
 
 import (
@@ -32,26 +38,69 @@ func main() {
 	rep, err := engine.Verify(*domain)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crosswire: %v\n", err)
-		os.Exit(1)
+		os.Exit(2)
 	}
 
 	printReport(rep)
-	if !rep.Passed {
-		os.Exit(1)
-	}
+	os.Exit(exitCode(rep.OverallStatus))
 }
 
 func printReport(r engine.Report) {
-	if r.Passed {
+	switch r.OverallStatus {
+	case engine.StatusPass:
 		fmt.Println("✓ Verification passed")
-	} else {
+	case engine.StatusFail:
 		fmt.Println("✗ Verification failed")
+	default:
+		fmt.Println("? Verification unknown")
 	}
 	fmt.Println()
-	fmt.Printf("Contract: %s\n", r.Contract)
-	fmt.Printf("Expected: %s\n", r.Expected)
-	fmt.Printf("Observed: %s\n", r.Observed)
-	fmt.Printf("AWS ACM status: %s\n", r.ACMStatus)
+	fmt.Printf("Domain:  %s\n", r.Domain)
+	fmt.Printf("Checked: %s\n", r.CheckedAt.Format("2006-01-02T15:04:05Z07:00"))
+	fmt.Println()
+
+	for _, c := range r.Results {
+		printContract(c)
+	}
+
+	fmt.Println("Providers:")
+	for _, p := range r.Providers {
+		state := "readable"
+		if !p.Readable {
+			state = "UNREADABLE"
+		}
+		fmt.Printf("  %-11s %-11s %s\n", p.Provider, state, p.Detail)
+	}
+}
+
+func printContract(c engine.ContractResult) {
+	switch c.Status {
+	case engine.StatusFail:
+		fmt.Printf("Contract: %s — FAIL (%s)\n", c.Contract, c.FailureMode)
+		fmt.Printf("Expected: %s\n", c.Expected)
+		fmt.Printf("Observed: %s\n", c.Observed)
+	case engine.StatusUnknown:
+		fmt.Printf("Contract: %s — UNKNOWN\n", c.Contract)
+		fmt.Printf("Reason:   %s\n", c.Reason)
+	default:
+		fmt.Printf("Contract: %s — PASS\n", c.Contract)
+		fmt.Printf("Observed: %s\n", c.Observed)
+	}
+	if s := c.Context["acm_status"]; s != "" {
+		fmt.Printf("AWS ACM status: %s\n", s)
+	}
+	fmt.Println()
+}
+
+func exitCode(s engine.Status) int {
+	switch s {
+	case engine.StatusPass:
+		return 0
+	case engine.StatusFail:
+		return 1
+	default:
+		return 2
+	}
 }
 
 func usage() {

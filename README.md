@@ -26,13 +26,14 @@ duplicated.
 
 ```
 engine/
-  verify.go      Verify() — the single entrypoint
+  verify.go      Verify() — the single entrypoint: read providers once, evaluate contracts, fold status
   acm.go         ReadACM()        AWS reader   (read-only: acm:DescribeCertificate, acm:ListCertificates)
   cloudflare.go  ReadCloudflare() Cloudflare reader (read-only: zone:read, dns:read)
   contract.go    ACMDNSValidationContract(aws, cf) Result
-  types.go       AWSState, CFState, Result, Report
+  types.go       Status, FailureMode, AWSState, CFState, Result, ContractResult, ProviderRead, Report
 cmd/crosswire/       CLI:  crosswire verify --domain example.com
 cmd/crosswire-mcp/   MCP stdio server, one tool: crosswire_verify
+cmd/demo/            demo harness (the only writer; separate write-scoped token)
 ```
 
 Nothing in this module writes to any provider. No credential it uses has
@@ -58,24 +59,50 @@ export AWS_REGION=us-east-1            # region the cert lives in (default us-ea
 crosswire verify --domain example.com
 ```
 
-Exit code is 0 on pass, 1 on fail — so it composes with CI.
+Exit codes compose with CI: `0` PASS, `1` FAIL, `2` UNKNOWN (nothing failed but
+something couldn't be verified — an unreadable provider is never coerced to a
+pass). `1` vs `2` lets a pipeline tell a real break from a blind spot.
 
 Example failing output:
 
 ```
 ✗ Verification failed
 
-Contract: ACM_DNS_VALIDATION
-Expected: _abc123.example.com → _xyz.acm-validations.aws (direct, unproxied)
-Observed: Cloudflare proxy = enabled on this record
+Domain:  example.com
+Checked: 2026-08-17T14:02:11Z
+
+Contract: ACM_DNS_VALIDATION — FAIL (mismatch)
+Expected: _abc123.example.com → _xyz.acm-validations.aws
+Observed: _abc123.example.com → _xyz.acm-validations.aws-broken
 AWS ACM status: PENDING_VALIDATION
+
+Providers:
+  aws         readable    status=PENDING_VALIDATION arn=arn:aws:acm:...
+  cloudflare  readable    content=_xyz.acm-validations.aws-broken proxied=false
 ```
+
+## Verdict model
+
+`engine.Verify` returns a `Report` with a three-valued `overall_status` and a
+per-contract `results` list (not just the worst outcome):
+
+- **PASS** — every contract's providers were readable and every contract agreed.
+- **FAIL** — a contract's providers were readable and it disagreed; the result
+  carries a structured `failure_mode` (`missing` / `proxied` / `mismatch`) plus
+  `expected` / `observed`.
+- **UNKNOWN** — a provider was unreadable, or a precondition wasn't met (no cert,
+  no validation record); the result carries a `reason`. Never coerced to PASS.
+
+Each provider is read once and shared across contracts; every provider's
+read-state is recorded in `providers` so a blind spot is visible, not silent.
 
 ## MCP
 
 `crosswire-mcp` is a stdio MCP server exposing one tool, `crosswire_verify`,
 with one parameter, `domain`. It calls the same `engine.Verify` and returns the
-same `Report` as JSON. It exists so an agent can call the verifier.
+same `Report` as JSON. `isError` is set only on overall FAIL; the JSON's
+`overall_status` carries PASS/FAIL/UNKNOWN. It exists so an agent can call the
+verifier.
 
 ## Credentials & scopes
 

@@ -4,6 +4,7 @@ Source: `terravue` production infrastructure. Every entry below came from someth
 
 **Status legend**
 - ✅ **Proven** — implemented, run against real infrastructure, produced a real PASS and a real FAIL
+- 🔨 **Built** — implemented, unit-tested, wiring-verified against real AWS/Cloudflare, but not yet through the full seed-fail → fix → false-positive live cycle (usually because the matching real resource isn't available)
 - 📋 **Specified** — modeled below, not yet built
 - ⛔ **Deferred** — deliberately not covered, reason noted
 
@@ -47,13 +48,13 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes:** `missing` (no record found) · `proxied` (record exists, proxy enabled — blocks ACM's crawler) · `mismatch` (record exists, unproxied, wrong value)
 
 ### `sni-attachment` — ACM ↔ ALB
-**Status: 📋 Specified — good next candidate, extends proven ACM work**
+**Status: 🔨 Built** — implemented, unit-tested (all four states), wiring-verified against real AWS. Live PASS/FAIL pending a real ALB with an HTTPS listener.
 - **Providers:** AWS only (acm-cert, alb)
 - **Verifies:** The certificate's ARN is actually present in the ALB's HTTPS listener certificate list — a cert can be perfectly valid and issued while not being the one actually serving traffic.
 - **Failure modes** *(proposed)*: `not-attached` (cert ISSUED, ARN absent from listener) · `listener-missing` (no HTTPS listener exists at all) · `wrong-cert-serving` (a different, valid cert is attached instead)
 
 ### `routes-to` — ALB ↔ Target Group
-**Status: 📋 Specified**
+**Status: 🔨 Built** — implemented (`ALB_ROUTES_TO_TG`), unit-tested, wiring-verified against real AWS. Live PASS/FAIL pending a real ALB + target group. `unhealthy-targets` split out as its own future contract per the mode-vs-contract heuristic (distinct read: DescribeTargetHealth).
 - **Providers:** AWS only (alb, target-group)
 - **Verifies:** The ALB's listener rule actually forwards to the intended target group.
 - **Failure modes** *(proposed)*: `no-rule-match` (no listener rule routes to this TG) · `wrong-target-group` (rule exists, points elsewhere) · `unhealthy-targets` (routes correctly, but 0 healthy registered targets — arguably its own contract, flagged for a naming decision)
@@ -66,19 +67,19 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes** *(proposed)*: `not-allowlisted` (IP absent entirely) · `stale-entry` (allowlist has an old IP for this instance — e.g. after a stop/start cycle reassigned the public IP) · `allowlist-unreadable` (Atlas API key lacks scope — UNKNOWN, not FAIL)
 
 ### `dns-cname` — Cloudflare ↔ app config
-**Status: 📋 Specified**
+**Status: ✅ Proven** — implemented (`DNS_CNAME`), live-tested against real Cloudflare (`anomica.ai`): real PASS, real FAIL (`wrong-target`), real FAIL (`proxy-mismatch`). Intended target/proxy are asserted inline per-invocation (a CLI/CI assertion), so it needs no maintained desired-state file / IaC.
 - **Providers:** Cloudflare only
 - **Verifies:** A record exists, points to the right target, and its proxy status matches an intended `mustBeProxied` flag (general-purpose version of the DNS-checking logic `dns-validation` uses for one specific case).
 - **Failure modes** *(proposed)*: `missing` · `wrong-target` · `proxy-mismatch` (proxied when it shouldn't be, or vice versa)
 
 ### `has-instance-profile` — EC2 ↔ IAM
-**Status: 📋 Specified**
+**Status: 🔨 Built** — implemented (`EC2_INSTANCE_PROFILE`), unit-tested, wiring-verified against real AWS. Live PASS/FAIL pending a real EC2 instance.
 - **Providers:** AWS only (ec2, instance-profile)
 - **Verifies:** The EC2 instance's actual attached IAM instance profile matches the intended one.
 - **Failure modes** *(proposed)*: `none-attached` · `wrong-profile-attached`
 
 ### `assumes-role` — GitHub OIDC ↔ IAM
-**Status: 📋 Specified**
+**Status: 🔨 Built** — implemented (`GITHUB_OIDC_ASSUMES_ROLE`), unit-tested, and produced a real live FAIL (`provider-not-configured`) reading an actual IAM role's trust policy on real AWS. Live PASS pending a role that actually has a GitHub-OIDC trust statement. The "GitHub side" is the repo/branch you name, not a live GitHub read.
 - **Providers:** GitHub → AWS (iam-role)
 - **Verifies:** The IAM role's trust policy actually covers the right repo/branch `sub` claim for GitHub's OIDC provider — a common, silent CI/CD failure mode.
 - **Failure modes** *(proposed)*: `trust-policy-missing-repo` · `wrong-branch-scope` (trust policy covers the repo but a different branch than the one actually deploying) · `provider-not-configured`

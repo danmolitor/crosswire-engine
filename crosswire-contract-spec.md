@@ -1,0 +1,129 @@
+# Crosswire Contract Specification
+
+Source: `terravue` production infrastructure. Every entry below came from something that actually broke, not a hypothetical.
+
+**Status legend**
+- ✅ **Proven** — implemented, run against real infrastructure, produced a real PASS and a real FAIL
+- 📋 **Specified** — modeled below, not yet built
+- ⛔ **Deferred** — deliberately not covered, reason noted
+
+Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: distinct states get distinct messages, never a generic FAIL. Where marked *(proposed)*, the failure-mode breakdown is a first draft to validate against real scar tissue when built, not a locked schema.
+
+---
+
+## Part 1 — Node Readers
+
+*What a single resource is: existence + current state, one provider each.*
+
+| # | Node type | Provider | Read scope | What it returns | Status |
+|---|---|---|---|---|---|
+| 1 | `ec2` | AWS | `ec2:DescribeInstances` | Exists, instance state, public IP, SSM agent reachability | 📋 |
+| 2 | `instance-profile` | AWS | `iam:GetInstanceProfile` | Exists, attached role name/ARN | 📋 |
+| 3 | `security-group` | AWS | `ec2:DescribeSecurityGroups` | Exists, inbound rules vs. intended port list | 📋 |
+| 4 | `alb` | AWS | `elasticloadbalancing:DescribeLoadBalancers` | Exists, DNS name, provisioning state | 📋 |
+| 5 | `target-group` | AWS | `elasticloadbalancing:DescribeTargetGroups` / `DescribeTargetHealth` | Exists, health check config, registered target count | 📋 |
+| 6 | `acm-cert` | AWS | `acm:DescribeCertificate`, `acm:ListCertificates` | Exists, status (ISSUED/PENDING_VALIDATION/EXPIRED), SANs | ✅ *(single-domain path only — multi-SAN and wildcard matching untested)* |
+| 7 | `cognito-user-pool` | AWS | `cognito-idp:DescribeUserPool` | Exists by name, pool ID | 📋 |
+| 8 | `cognito-app-client` | AWS | `cognito-idp:DescribeUserPoolClient` | Exists, registered callback URLs | 📋 |
+| 9 | `google-oauth-client` | Google | Local credentials file read | Registered redirect URIs (no live API — see Part 3) | 📋 |
+| 10 | `atlas-cluster` | MongoDB Atlas | Atlas Admin API, read-only key | Exists, state, connection string | 📋 |
+| 11 | `iam-role` | AWS | `iam:GetRole`, `iam:ListAttachedRolePolicies` | Attached policy ARNs carry correct region (catches silent wrong-region grants) | 📋 |
+| 12 | `resend-domain` | Resend | Resend API, read-only key | Domain exists, status == `verified` | 📋 |
+| 13 | `application` | Local | Reads `.env` / `.env.example` | Declared env vars the app expects | 📋 |
+| 14 | `env-file` | AWS (via SSM) | `ssm:SendCommand` (read-only script) | Keys present on box, file mode is `600` | 📋 |
+| 15 | `systemd-unit` | AWS (via SSM) | `ssm:SendCommand` (read-only script) | Unit loaded/active, service status | 📋 |
+
+---
+
+## Part 2 — Edge Contracts
+
+*What two independently-managed resources owe each other. This is where the actual product lives.*
+
+### `dns-validation` — ACM ↔ Cloudflare
+**Status: ✅ Proven** (this is `ACM_DNS_VALIDATION`, live-tested on `anomica.ai` and `terravuedata.com`)
+- **Providers:** AWS (acm-cert) → Cloudflare
+- **Read order:** AWS first — Cloudflare's target record name comes from AWS's expected value; if AWS is unreadable, contract is UNKNOWN, not guessed.
+- **Verifies:** The DNS validation CNAME ACM expects exists in Cloudflare, unproxied, with the correct target value.
+- **Failure modes:** `missing` (no record found) · `proxied` (record exists, proxy enabled — blocks ACM's crawler) · `mismatch` (record exists, unproxied, wrong value)
+
+### `sni-attachment` — ACM ↔ ALB
+**Status: 📋 Specified — good next candidate, extends proven ACM work**
+- **Providers:** AWS only (acm-cert, alb)
+- **Verifies:** The certificate's ARN is actually present in the ALB's HTTPS listener certificate list — a cert can be perfectly valid and issued while not being the one actually serving traffic.
+- **Failure modes** *(proposed)*: `not-attached` (cert ISSUED, ARN absent from listener) · `listener-missing` (no HTTPS listener exists at all) · `wrong-cert-serving` (a different, valid cert is attached instead)
+
+### `routes-to` — ALB ↔ Target Group
+**Status: 📋 Specified**
+- **Providers:** AWS only (alb, target-group)
+- **Verifies:** The ALB's listener rule actually forwards to the intended target group.
+- **Failure modes** *(proposed)*: `no-rule-match` (no listener rule routes to this TG) · `wrong-target-group` (rule exists, points elsewhere) · `unhealthy-targets` (routes correctly, but 0 healthy registered targets — arguably its own contract, flagged for a naming decision)
+
+### `network-access` — EC2 ↔ Atlas
+**Status: 📋 Specified — the original example this whole thesis started from**
+- **Providers:** AWS (ec2) → MongoDB Atlas
+- **Read order:** AWS first — need the instance's current public IP before checking Atlas's allowlist.
+- **Verifies:** The EC2 instance's public IP is present in Atlas's project IP allowlist.
+- **Failure modes** *(proposed)*: `not-allowlisted` (IP absent entirely) · `stale-entry` (allowlist has an old IP for this instance — e.g. after a stop/start cycle reassigned the public IP) · `allowlist-unreadable` (Atlas API key lacks scope — UNKNOWN, not FAIL)
+
+### `dns-cname` — Cloudflare ↔ app config
+**Status: 📋 Specified**
+- **Providers:** Cloudflare only
+- **Verifies:** A record exists, points to the right target, and its proxy status matches an intended `mustBeProxied` flag (general-purpose version of the DNS-checking logic `dns-validation` uses for one specific case).
+- **Failure modes** *(proposed)*: `missing` · `wrong-target` · `proxy-mismatch` (proxied when it shouldn't be, or vice versa)
+
+### `has-instance-profile` — EC2 ↔ IAM
+**Status: 📋 Specified**
+- **Providers:** AWS only (ec2, instance-profile)
+- **Verifies:** The EC2 instance's actual attached IAM instance profile matches the intended one.
+- **Failure modes** *(proposed)*: `none-attached` · `wrong-profile-attached`
+
+### `assumes-role` — GitHub OIDC ↔ IAM
+**Status: 📋 Specified**
+- **Providers:** GitHub → AWS (iam-role)
+- **Verifies:** The IAM role's trust policy actually covers the right repo/branch `sub` claim for GitHub's OIDC provider — a common, silent CI/CD failure mode.
+- **Failure modes** *(proposed)*: `trust-policy-missing-repo` · `wrong-branch-scope` (trust policy covers the repo but a different branch than the one actually deploying) · `provider-not-configured`
+
+### `callback-registered` — Cognito ↔ Google OAuth
+**Status: 📋 Specified — the other contract discussed at length**
+- **Providers:** AWS (cognito-app-client) → Google (google-oauth-client, local file read)
+- **Verifies:** Every Cognito callback URL appears verbatim in Google's registered redirect URIs.
+- **Failure modes** *(proposed)*: `unregistered-callback` (Cognito has a callback Google doesn't know about) · `scheme-mismatch` (e.g. `http` vs `https`, trailing slash) · `google-side-unreadable` (no live API — depends on local credentials file being current; flag this dependency loudly)
+
+### `hosts` — EC2 ↔ systemd/env (composite)
+**Status: 📋 Specified**
+- **Providers:** AWS via SSM (ec2, systemd-unit, env-file)
+- **Verifies:** Systemd unit is running on the box, required env vars are present, SSM itself is reachable. Noted as "pre-edge + pass3" — likely a composite/ordering contract rather than a single atomic check; worth deciding whether this stays one contract or splits into `runs-env` + a systemd-state check to keep failure messages distinct per the established discipline.
+
+### `runs-env` — Application ↔ env-file
+**Status: 📋 Specified**
+- **Providers:** Local (application) → AWS via SSM (env-file)
+- **Verifies:** Every env var the app declares as required actually exists in the env file on the box.
+- **Failure modes** *(proposed)*: `missing-key` (declared, absent on box) · `unreadable-file` (permissions/SSM failure — UNKNOWN)
+
+### `ssm-env` — App expectations ↔ Parameter Store
+**Status: 📋 Specified**
+- **Providers:** AWS (SSM Parameter Store)
+- **Verifies:** Values actually in Parameter Store match what the app expects to find there.
+- **Failure modes** *(proposed)*: `missing-parameter` · `value-mismatch`
+
+---
+
+## Part 3 — Deliberately Not Covered
+
+| Item | Reason |
+|---|---|
+| `sends-email` / Brevo sender verification | Phase 4b stub — scoped but not started |
+| `bucket-access` (S3 IAM policy check) | Not yet a reader; policy-simulation logic needed, nontrivial |
+| Google consent screen status | No API exists for this — permanently manual, cannot be automated |
+
+---
+
+## Part 4 — Suggested Build Order
+
+1. **`sni-attachment`** — smallest possible next step; extends proven ACM reader, new failure category (attachment, not agreement) rather than new provider.
+2. **`callback-registered`** — second full cross-vendor contract (Google), most narratively complete alongside `dns-validation` for a demo or pitch.
+3. **`network-access`** — the original motivating example; only new provider integration is Atlas's read-only API.
+4. **`assumes-role`** — first GitHub-involving contract; unlocks CI/CD-adjacent pitch angle (OIDC trust misconfig).
+5. Remaining node readers, built on demand as each gets pulled in by whichever edge contract needs it next — no reader should be built ahead of a contract that actually requires it.
+
+Each, in order, gets the same treatment `dns-validation` got: real reader against real infrastructure, a deliberately-seeded real failure, a real fix, and — before moving to the next — a false-positive check against something already known to be fine.

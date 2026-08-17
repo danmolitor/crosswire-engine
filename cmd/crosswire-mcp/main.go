@@ -110,6 +110,10 @@ func toolSchema() map[string]any {
 					"type":        "string",
 					"description": "The domain to verify, e.g. example.com",
 				},
+				"alb": map[string]any{
+					"type":        "string",
+					"description": "Optional ALB name. When set, also runs the ACM_SNI_ATTACHMENT contract (is the cert actually attached to this load balancer's HTTPS listener).",
+				},
 			},
 			"required": []string{"domain"},
 		},
@@ -124,6 +128,7 @@ func callTool(params json.RawMessage) map[string]any {
 		Name      string `json:"name"`
 		Arguments struct {
 			Domain string `json:"domain"`
+			ALB    string `json:"alb"`
 		} `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -136,7 +141,12 @@ func callTool(params json.RawMessage) map[string]any {
 		return textResult(true, "missing required parameter: domain")
 	}
 
-	rep, err := engine.Verify(p.Arguments.Domain)
+	target := engine.Target{"domain": p.Arguments.Domain}
+	if p.Arguments.ALB != "" {
+		target["alb"] = p.Arguments.ALB
+	}
+
+	rep, err := engine.Verify(target)
 	if err != nil {
 		return textResult(true, "verify failed: "+err.Error())
 	}

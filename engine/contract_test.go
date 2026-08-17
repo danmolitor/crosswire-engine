@@ -163,7 +163,7 @@ func TestEvalACMDNS_UnknownNeverPass(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.desc, func(t *testing.T) {
-			cr := evalACMDNS("example.com", tt.aws, tt.awsErr, tt.cf, tt.cfErr)
+			cr := judgeACMDNS("example.com", tt.aws, tt.awsErr, tt.cf, tt.cfErr)
 			if cr.Status != StatusUnknown {
 				t.Fatalf("Status = %q, want UNKNOWN", cr.Status)
 			}
@@ -177,7 +177,7 @@ func TestEvalACMDNS_UnknownNeverPass(t *testing.T) {
 	}
 
 	// Sanity: with everything readable and valid, it evaluates to a real verdict.
-	if cr := evalACMDNS("example.com", good, nil, cfGood, nil); cr.Status != StatusPass {
+	if cr := judgeACMDNS("example.com", good, nil, cfGood, nil); cr.Status != StatusPass {
 		t.Errorf("readable+valid should evaluate; got %q (%s)", cr.Status, cr.Reason)
 	}
 }

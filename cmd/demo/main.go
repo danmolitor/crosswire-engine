@@ -123,7 +123,7 @@ func run(domain string, reset bool) error {
 	fmt.Println()
 
 	// --- c. the real, unmocked verification ---
-	rep, err := engine.Verify(domain)
+	rep, err := engine.Verify(engine.Target{"domain": domain})
 	if err != nil {
 		return fmt.Errorf("engine.Verify: %w", err)
 	}

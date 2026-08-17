@@ -26,15 +26,33 @@ duplicated.
 
 ```
 engine/
-  verify.go      Verify() — the single entrypoint: read providers once, evaluate contracts, fold status
-  acm.go         ReadACM()        AWS reader   (read-only: acm:DescribeCertificate, acm:ListCertificates)
-  cloudflare.go  ReadCloudflare() Cloudflare reader (read-only: zone:read, dns:read)
-  contract.go    ACMDNSValidationContract(aws, cf) Result
-  types.go       Status, FailureMode, AWSState, CFState, Result, ContractResult, ProviderRead, Report
-cmd/crosswire/       CLI:  crosswire verify --domain example.com
-cmd/crosswire-mcp/   MCP stdio server, one tool: crosswire_verify
+  verify.go                    Verify(Target) — the single entrypoint: select applicable contracts,
+                               read each needed provider once, evaluate, fold status
+  registry.go                  Contract interface + the registered contract set
+  target.go                    Target — what a run is pointed at (domain, alb, …)
+  providers.go                 shared, memoized, read-only provider handles (AWS, Cloudflare)
+  acm.go                       ReadACM()   AWS reader (read-only: acm:DescribeCertificate, acm:ListCertificates)
+  alb.go                       ReadALB()   AWS reader (read-only: elasticloadbalancing:Describe*)
+  cloudflare.go                ReadCloudflare() Cloudflare reader (read-only: zone:read, dns:read)
+  contract.go                  ACMDNSValidationContract(aws, cf) — pure comparison
+  contract_dnsvalidation.go    ACM_DNS_VALIDATION contract (AWS ↔ Cloudflare)
+  contract_sniattachment.go    ACM_SNI_ATTACHMENT contract (ACM ↔ ALB, AWS-only)
+  types.go                     Status, FailureMode, AWSState, CFState, ALBState, Result, ContractResult, ProviderRead, Report
+cmd/crosswire/       CLI:  crosswire verify --domain example.com [--alb my-alb]
+cmd/crosswire-mcp/   MCP stdio server, one tool: crosswire_verify (params: domain, optional alb)
 cmd/demo/            demo harness (the only writer; separate write-scoped token)
 ```
+
+## Contracts
+
+| Name | Providers | Verifies | Failure modes |
+|------|-----------|----------|---------------|
+| `ACM_DNS_VALIDATION` | AWS → Cloudflare | the ACM validation CNAME exists in Cloudflare, unproxied, correct value | `missing` · `proxied` · `mismatch` |
+| `ACM_SNI_ATTACHMENT` | AWS only | the cert's ARN is actually on an ALB's HTTPS listener (issued ≠ serving) | `listener-missing` · `not-attached` · `wrong-cert-serving` |
+
+A run evaluates every registered contract that `AppliesTo` the target: `--domain`
+alone runs `ACM_DNS_VALIDATION`; adding `--alb` also runs `ACM_SNI_ATTACHMENT`.
+Providers each contract needs are read **once** and shared across contracts.
 
 Nothing in this module writes to any provider. No credential it uses has
 modify permissions.

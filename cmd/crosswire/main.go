@@ -34,6 +34,7 @@ func main() {
 
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	domain := fs.String("domain", "", "domain whose ACM cert + Cloudflare DNS to verify")
+	albName := fs.String("alb", "", "ALB name — enables the ACM_SNI_ATTACHMENT contract")
 	_ = fs.Parse(os.Args[2:])
 
 	if *domain == "" {
@@ -41,7 +42,12 @@ func main() {
 		os.Exit(2)
 	}
 
-	rep, err := engine.Verify(*domain)
+	target := engine.Target{"domain": *domain}
+	if *albName != "" {
+		target["alb"] = *albName
+	}
+
+	rep, err := engine.Verify(target)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crosswire: %v\n", err)
 		os.Exit(2)
@@ -110,5 +116,5 @@ func exitCode(s engine.Status) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: crosswire verify --domain <domain>")
+	fmt.Fprintln(os.Stderr, "usage: crosswire verify --domain <domain> [--alb <alb-name>]")
 }

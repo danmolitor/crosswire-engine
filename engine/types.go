@@ -34,10 +34,17 @@ const (
 type FailureMode string
 
 const (
-	FailureNone     FailureMode = ""
+	FailureNone FailureMode = ""
+
+	// ACM_DNS_VALIDATION modes.
 	FailureMissing  FailureMode = "missing"  // validation record absent from DNS
 	FailureProxied  FailureMode = "proxied"  // record exists but is orange-clouded
 	FailureMismatch FailureMode = "mismatch" // record exists, unproxied, wrong value
+
+	// ACM_SNI_ATTACHMENT modes.
+	FailureListenerMissing FailureMode = "listener-missing"    // ALB has no HTTPS listener
+	FailureNotAttached     FailureMode = "not-attached"        // HTTPS listener has no certs
+	FailureWrongCert       FailureMode = "wrong-cert-serving"  // a different cert is attached instead
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

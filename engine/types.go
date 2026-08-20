@@ -71,9 +71,9 @@ const (
 	FailureMissingParameter FailureMode = "missing-parameter" // parameter absent
 	FailureValueMismatch    FailureMode = "value-mismatch"    // parameter value differs
 
-	// COGNITO_GOOGLE_IDP modes (the Google-registration half is unautomatable — see Part 3).
-	FailureNoHostedDomain FailureMode = "no-hosted-domain" // pool has no hosted-UI domain
-	FailureNoGoogleIdP    FailureMode = "no-google-idp"    // pool has no Google identity provider
+	// CALLBACK_REGISTERED mode (pool-domain-unreadable / no-google-idp /
+	// probe-inconclusive / request-failed are UNKNOWN reasons, not FAIL modes).
+	FailureNotRegistered FailureMode = "not-registered" // Google rejected the redirect_uri (redirect_uri_mismatch)
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

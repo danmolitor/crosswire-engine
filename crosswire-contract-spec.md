@@ -85,13 +85,17 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes** *(proposed)*: `trust-policy-missing-repo` · `wrong-branch-scope` (trust policy covers the repo but a different branch than the one actually deploying) · `provider-not-configured`
 
 ### `callback-registered` — Cognito ↔ Google OAuth
-**Status: ✅ Proven (Cognito half only), shipped as `COGNITO_GOOGLE_IDP`. Google half moved to Deliberately Not Covered.**
+**Status: ✅ Proven, shipped as `CALLBACK_REGISTERED`** — live PASS against pool `us-east-2_3lKangE0a`; FAIL (`not-registered`) proven at the reader level against a broken redirect_uri and unit-tested.
 
-The naive framing (compare Cognito callbacks to Google's redirect URIs) ran into a hard wall: **there is no way to read Google's registered redirect URIs at all** — the downloaded `client_secret.json` does not contain them for web OAuth clients, and Google exposes no API/endpoint for it (Okta does; Google doesn't). The only source of truth is the Google console, viewed by eye. Verifying against a hand-maintained file instead would mean checking Cognito against *our own memory* of Google's state — exactly the trust-a-claim-you-can't-verify failure the whole tool exists to prevent.
+The chain is Google → Cognito's hosted domain → app, so this checks that Cognito's `…/oauth2/idpresponse` URL is a registered redirect URI on the pool's Google client — NOT the App Client's callback URLs.
 
-So the contract was split, honestly:
-- **Shipped (`COGNITO_GOOGLE_IDP`, AWS-only):** verifies the checkable half — Cognito is internally set up to federate Google (has a hosted domain, so a callback URL exists; has a Google identity provider). Constructs the exact `…/oauth2/idpresponse` URL and, on PASS, hands it over with an explicit "confirm this in Google BY HAND — no API to check it" note. A PASS never claims the Google side is registered. Live PASS proven against pool `us-east-2_3lKangE0a`; `no-hosted-domain` / `no-google-idp` unit-tested.
-- **Not covered (Google half):** see Part 3.
+Two evolutions got us here:
+1. **File-read (abandoned):** Google's downloaded `client_secret.json` doesn't contain `redirect_uris` for web clients, and there's no API to read them. Comparing against a hand-maintained file would mean checking against our own memory of Google's state — the exact untrusted-claim failure the tool exists to prevent. Dropped.
+2. **Live probe (shipped):** Google's `/oauth2/authorize` endpoint *validates* a redirect_uri anonymously, before any login — serving the real sign-in page if it's registered, or a `redirect_uri_mismatch` error page if not. The reader replays exactly the anonymous request Cognito's "Sign in with Google" makes and classifies the response (markers derived empirically from recorded real responses: `signin/identifier` → registered, `signin/oauth/error` / `redirect_uri_mismatch` → not).
+
+- **Providers:** AWS (Cognito: pool domain + Google IdP client_id) → Google (live authorize-endpoint probe).
+- **Failure mode:** `not-registered`. UNKNOWN (never PASS) for: `pool-domain-unreadable`, `no-google-idp`, `probe-inconclusive` (Google returned neither known pattern — format drift), `request-failed` (network).
+- **⚠️ Known fragility (the only contract with this property):** every verify makes a live, unauthenticated network request to Google, and parses a **webpage, not a versioned API** — its correctness depends on Google's response format staying stable (degrades to `probe-inconclusive`, never a false verdict, if it changes). Repeated calls under future always-on monitoring could also trip Google's bot detection. Fine on-demand; revisit before continuous monitoring. Still fully read-only: nothing is created, modified, or authenticated on either side.
 
 ### `hosts` — EC2 ↔ systemd/env (composite)
 **Status: 📋 Specified**
@@ -119,7 +123,6 @@ So the contract was split, honestly:
 | `sends-email` / Brevo sender verification | Phase 4b stub — scoped but not started |
 | `bucket-access` (S3 IAM policy check) | Not yet a reader; policy-simulation logic needed, nontrivial |
 | Google consent screen status | No API exists for this — permanently manual, cannot be automated |
-| Google OAuth **registered redirect URIs** | No API, endpoint, or file reports a client's registered redirect URIs — the downloaded `client_secret.json` omits them for web clients, and Google offers no read path (unlike Okta). Console-only, verified by eye. The Cognito-side readiness is checked by `COGNITO_GOOGLE_IDP`, which surfaces the exact URL to confirm manually. |
 
 ---
 

@@ -55,7 +55,7 @@ cmd/demo/            demo harness (the only writer; separate write-scoped token)
 | `DNS_CNAME` | Cloudflare | `cf-record` + `cf-expect-target` (+ `cf-expect-proxied`) | a CNAME exists, points to the asserted target, with the asserted proxy status | `missing` · `wrong-target` · `proxy-mismatch` |
 | `SECURITY_GROUP_PORTS` | AWS | `security-group` + `expect-ports` | open inbound ports match the asserted list (catches exposure drift) | `unexpected-port` · `missing-port` |
 | `SSM_PARAMETER` | AWS | `ssm-param` + `expect-value` | a Parameter Store value matches the asserted one (values redacted in output) | `missing-parameter` · `value-mismatch` |
-| `COGNITO_GOOGLE_IDP` | AWS | `cognito-pool` | Cognito is set up to federate Google (hosted domain + Google IdP); surfaces the `/oauth2/idpresponse` URL to confirm in Google **by hand** — the Google side has no API and is not auto-checkable | `no-hosted-domain` · `no-google-idp` |
+| `CALLBACK_REGISTERED` | AWS + Google | `cognito-pool` | Cognito's `/oauth2/idpresponse` URL is a registered redirect URI on the pool's Google client — checked by a **live unauthenticated probe** of Google's authorize endpoint (Google has no read API) | `not-registered` |
 
 `DNS_CNAME`, `SECURITY_GROUP_PORTS`, and `SSM_PARAMETER` take their intended
 state as **inline assertions** (per-invocation flags), not a maintained

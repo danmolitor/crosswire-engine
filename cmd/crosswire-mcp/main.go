@@ -116,7 +116,7 @@ func toolSchema() map[string]any {
 				},
 				"cognito_pool": map[string]any{
 					"type":        "string",
-					"description": "Optional Cognito user pool id. Runs COGNITO_GOOGLE_IDP (verifies Cognito's Google-federation setup and surfaces the callback URL to confirm in Google by hand — the Google side has no API and can't be auto-checked).",
+					"description": "Optional Cognito user pool id. Runs CALLBACK_REGISTERED, which makes a live unauthenticated probe to Google's authorize endpoint to check the pool's idpresponse URL is a registered redirect URI for its Google client.",
 				},
 			},
 		},

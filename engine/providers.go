@@ -20,8 +20,9 @@ import (
 // is fetched at most once even when several contracts need it. All reads are
 // read-only.
 type Providers struct {
-	AWS *AWSProvider
-	CF  *CFProvider
+	AWS    *AWSProvider
+	CF     *CFProvider
+	Google *GoogleProvider
 }
 
 func newProviders(ctx context.Context, needed map[string]bool) *Providers {
@@ -31,6 +32,9 @@ func newProviders(ctx context.Context, needed map[string]bool) *Providers {
 	}
 	if needed["cloudflare"] {
 		p.CF = newCFProvider()
+	}
+	if needed["google"] {
+		p.Google = newGoogleProvider()
 	}
 	return p
 }
@@ -46,6 +50,9 @@ func (p *Providers) health(needed map[string]bool) []ProviderRead {
 	}
 	if needed["cloudflare"] {
 		out = append(out, p.CF.health())
+	}
+	if needed["google"] {
+		out = append(out, p.Google.health())
 	}
 	return out
 }
@@ -269,6 +276,48 @@ func (p *AWSProvider) Cognito(ctx context.Context, poolID string) (CognitoState,
 func (p *AWSProvider) note(err error) {
 	if err != nil && p.readErr == nil {
 		p.readErr = err
+	}
+}
+
+// --- Google (live authorize-endpoint probe; not a documented API) ---
+
+type GoogleProvider struct {
+	probes  map[string]googleProbeMemo
+	readErr error
+}
+
+type googleProbeMemo struct {
+	st  GoogleProbeState
+	err error
+}
+
+func newGoogleProvider() *GoogleProvider {
+	return &GoogleProvider{probes: map[string]googleProbeMemo{}}
+}
+
+// Probe replays the anonymous Google authorize request for a (clientID,
+// redirectURI) and classifies whether the redirect_uri is registered. Memoized.
+func (p *GoogleProvider) Probe(ctx context.Context, clientID, redirectURI string) (GoogleProbeState, error) {
+	key := clientID + "|" + redirectURI
+	if m, ok := p.probes[key]; ok {
+		return m.st, m.err
+	}
+	st, err := ProbeGoogleRedirect(ctx, clientID, redirectURI)
+	p.probes[key] = googleProbeMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	return st, err
+}
+
+func (p *GoogleProvider) health() ProviderRead {
+	switch {
+	case p == nil:
+		return ProviderRead{Provider: "google", Readable: false, Detail: "not initialized"}
+	case p.readErr != nil:
+		return ProviderRead{Provider: "google", Readable: false, Detail: p.readErr.Error()}
+	default:
+		return ProviderRead{Provider: "google", Readable: true, Detail: "live authorize-endpoint probe (unauthenticated, read-only)"}
 	}
 }
 

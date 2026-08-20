@@ -6,7 +6,8 @@ Crosswire goes and *looks* at two independent providers and checks whether they
 actually agree with each other, instead of trusting that each console looks
 fine on its own. This repo is the backend core: a Go module with no UI.
 
-The MVP checks one contract: **ACM_DNS_VALIDATION**. An AWS ACM certificate
+Crosswire checks **9 contracts** across AWS, Cloudflare, and Google (see the
+table below). The flagship is **ACM_DNS_VALIDATION**: an AWS ACM certificate
 stuck in `PENDING_VALIDATION` while its validation CNAME sits in Cloudflare
 *proxied* (orange cloud) will never validate — Cloudflare answers the DNS query
 with its own edge IPs, so ACM's crawler never sees the token. Both consoles look
@@ -17,7 +18,7 @@ healthy. Crosswire catches it.
 One function does the real work:
 
 ```go
-engine.Verify(domain string) (engine.Report, error)
+engine.Verify(target engine.Target) (engine.Report, error)
 ```
 
 Everything else is a thin shell over it — the CLI, the MCP tool, and any future

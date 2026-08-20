@@ -79,7 +79,7 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes** *(proposed)*: `none-attached` · `wrong-profile-attached`
 
 ### `assumes-role` — GitHub OIDC ↔ IAM
-**Status: 🔨 Built** — implemented (`GITHUB_OIDC_ASSUMES_ROLE`), unit-tested, and produced a real live FAIL (`provider-not-configured`) reading an actual IAM role's trust policy on real AWS. Live PASS pending a role that actually has a GitHub-OIDC trust statement. The "GitHub side" is the repo/branch you name, not a live GitHub read.
+**Status: ✅ Proven** — implemented (`GITHUB_OIDC_ASSUMES_ROLE`), unit-tested, and live-tested against real AWS across all four modes: real PASS (`crosswire-gha-test` role trusting `repo:anomica/crosswire:ref:refs/heads/main`), real `wrong-branch-scope`, real `trust-policy-missing-repo`, and real `provider-not-configured` (a real role without OIDC). The "GitHub side" is the repo/branch you name, not a live GitHub read.
 - **Providers:** GitHub → AWS (iam-role)
 - **Verifies:** The IAM role's trust policy actually covers the right repo/branch `sub` claim for GitHub's OIDC provider — a common, silent CI/CD failure mode.
 - **Failure modes** *(proposed)*: `trust-policy-missing-repo` · `wrong-branch-scope` (trust policy covers the repo but a different branch than the one actually deploying) · `provider-not-configured`

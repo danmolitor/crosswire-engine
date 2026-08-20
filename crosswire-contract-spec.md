@@ -48,7 +48,7 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes:** `missing` (no record found) · `proxied` (record exists, proxy enabled — blocks ACM's crawler) · `mismatch` (record exists, unproxied, wrong value)
 
 ### `sni-attachment` — ACM ↔ ALB
-**Status: 🔨 Built** — implemented, unit-tested (all four states). Real live FAIL (`listener-missing`) against `crosswire-alb` (HTTP-only). PASS pending an HTTPS listener that serves the cert; `wrong-cert-serving` needs a second cert in-region to reproduce.
+**Status: ✅ Proven** — implemented, unit-tested (all four states), live-tested against `crosswire-alb` (us-east-2): real PASS (cert on the HTTPS listener, `default=true`) and real FAIL (`listener-missing`, before the HTTPS listener existed). `not-attached` is effectively unreachable (AWS requires a cert on an HTTPS listener) and `wrong-cert-serving` needs a second in-region cert — both stay unit-tested.
 - **Providers:** AWS only (acm-cert, alb)
 - **Verifies:** The certificate's ARN is actually present in the ALB's HTTPS listener certificate list — a cert can be perfectly valid and issued while not being the one actually serving traffic.
 - **Failure modes** *(proposed)*: `not-attached` (cert ISSUED, ARN absent from listener) · `listener-missing` (no HTTPS listener exists at all) · `wrong-cert-serving` (a different, valid cert is attached instead)

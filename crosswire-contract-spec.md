@@ -73,7 +73,7 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes** *(proposed)*: `missing` · `wrong-target` · `proxy-mismatch` (proxied when it shouldn't be, or vice versa)
 
 ### `has-instance-profile` — EC2 ↔ IAM
-**Status: 🔨 Built** — implemented (`EC2_INSTANCE_PROFILE`), unit-tested, wiring-verified against real AWS. Live PASS/FAIL pending a real EC2 instance.
+**Status: ✅ Proven** — implemented (`EC2_INSTANCE_PROFILE`), unit-tested, and live-tested against real running EC2 instances (us-east-2) across all three modes: real PASS (`molitor-test` with its attached profile), real `wrong-profile-attached`, and real `none-attached` (`crosswire-server`, no profile).
 - **Providers:** AWS only (ec2, instance-profile)
 - **Verifies:** The EC2 instance's actual attached IAM instance profile matches the intended one.
 - **Failure modes** *(proposed)*: `none-attached` · `wrong-profile-attached`

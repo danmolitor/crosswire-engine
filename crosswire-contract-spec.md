@@ -102,7 +102,7 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes** *(proposed)*: `missing-key` (declared, absent on box) · `unreadable-file` (permissions/SSM failure — UNKNOWN)
 
 ### `ssm-env` — App expectations ↔ Parameter Store
-**Status: 📋 Specified**
+**Status: 🔨 Built** — implemented (`SSM_PARAMETER`), unit-tested, live FAIL (`missing-parameter`) against real SSM. PASS / `value-mismatch` pending a real parameter. Intended value asserted inline; **values are redacted in output** (params may be secrets — reports match/lengths only). Also built: `SECURITY_GROUP_PORTS` (node reader #3) — ✅ live-proven against a real SG (PASS, `unexpected-port`, `missing-port`), inline-asserted port list.
 - **Providers:** AWS (SSM Parameter Store)
 - **Verifies:** Values actually in Parameter Store match what the app expects to find there.
 - **Failure modes** *(proposed)*: `missing-parameter` · `value-mismatch`

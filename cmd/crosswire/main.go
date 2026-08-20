@@ -46,6 +46,10 @@ func main() {
 		"cf-record":         fs.String("cf-record", "", "Cloudflare CNAME name — DNS_CNAME (with --cf-expect-target)"),
 		"cf-expect-target":  fs.String("cf-expect-target", "", "asserted CNAME target — DNS_CNAME"),
 		"cf-expect-proxied": fs.String("cf-expect-proxied", "", "optional asserted proxy status (true|false) — DNS_CNAME"),
+		"security-group":    fs.String("security-group", "", "security group id or name — SECURITY_GROUP_PORTS (with --expect-ports)"),
+		"expect-ports":      fs.String("expect-ports", "", "asserted inbound port list, e.g. 22,443 — SECURITY_GROUP_PORTS"),
+		"ssm-param":         fs.String("ssm-param", "", "SSM Parameter Store name — SSM_PARAMETER (with --expect-value)"),
+		"expect-value":      fs.String("expect-value", "", "asserted parameter value — SSM_PARAMETER"),
 	}
 	_ = fs.Parse(os.Args[2:])
 

@@ -28,5 +28,7 @@ func init() {
 		routesToContract{},
 		assumesRoleContract{},
 		dnsCnameContract{},
+		securityGroupContract{},
+		ssmEnvContract{},
 	)
 }

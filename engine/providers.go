@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
 )
 
 // Providers holds the read-only provider handles for one Verify run. Each
@@ -55,6 +56,7 @@ type AWSProvider struct {
 	elb     *elasticloadbalancingv2.Client
 	ec2     *ec2.Client
 	iam     *iam.Client
+	ssm     *ssm.Client
 	initErr error
 
 	certs     map[string]awsCertMemo
@@ -63,6 +65,8 @@ type AWSProvider struct {
 	tgs       map[string]awsTGMemo
 	instances map[string]awsInstanceMemo
 	roles     map[string]awsRoleMemo
+	sgs       map[string]awsSGMemo
+	params    map[string]awsParamMemo
 	readErr   error // first hard read error (auth/API), for health
 }
 
@@ -90,6 +94,14 @@ type awsRoleMemo struct {
 	st  RoleState
 	err error
 }
+type awsSGMemo struct {
+	st  SGState
+	err error
+}
+type awsParamMemo struct {
+	st  SSMParamState
+	err error
+}
 
 func newAWSProvider(ctx context.Context) *AWSProvider {
 	p := &AWSProvider{
@@ -99,6 +111,8 @@ func newAWSProvider(ctx context.Context) *AWSProvider {
 		tgs:       map[string]awsTGMemo{},
 		instances: map[string]awsInstanceMemo{},
 		roles:     map[string]awsRoleMemo{},
+		sgs:       map[string]awsSGMemo{},
+		params:    map[string]awsParamMemo{},
 	}
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
@@ -112,6 +126,7 @@ func newAWSProvider(ctx context.Context) *AWSProvider {
 	p.elb = elasticloadbalancingv2.NewFromConfig(cfg)
 	p.ec2 = ec2.NewFromConfig(cfg)
 	p.iam = iam.NewFromConfig(cfg)
+	p.ssm = ssm.NewFromConfig(cfg)
 	return p
 }
 
@@ -195,6 +210,34 @@ func (p *AWSProvider) Role(ctx context.Context, name string) (RoleState, error) 
 	}
 	st, err := ReadRole(ctx, p.iam, name)
 	p.roles[name] = awsRoleMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// SecurityGroup resolves a security group by id or name, memoized.
+func (p *AWSProvider) SecurityGroup(ctx context.Context, ref string) (SGState, error) {
+	if p.initErr != nil {
+		return SGState{}, p.initErr
+	}
+	if m, ok := p.sgs[ref]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadSecurityGroup(ctx, p.ec2, ref)
+	p.sgs[ref] = awsSGMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// SSMParameter fetches a Parameter Store value, memoized.
+func (p *AWSProvider) SSMParameter(ctx context.Context, name string) (SSMParamState, error) {
+	if p.initErr != nil {
+		return SSMParamState{}, p.initErr
+	}
+	if m, ok := p.params[name]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadSSMParameter(ctx, p.ssm, name)
+	p.params[name] = awsParamMemo{st, err}
 	p.note(err)
 	return st, err
 }

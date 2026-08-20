@@ -53,6 +53,13 @@ cmd/demo/            demo harness (the only writer; separate write-scoped token)
 | `ALB_ROUTES_TO_TG` | AWS | `alb` + `target-group` | the ALB actually forwards to the intended target group | `no-rule-match` · `wrong-target-group` |
 | `GITHUB_OIDC_ASSUMES_ROLE` | AWS | `iam-role` + `github-repo` (+ `github-branch`) | the role's trust policy lets this repo/branch assume it via GitHub OIDC | `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` |
 | `DNS_CNAME` | Cloudflare | `cf-record` + `cf-expect-target` (+ `cf-expect-proxied`) | a CNAME exists, points to the asserted target, with the asserted proxy status | `missing` · `wrong-target` · `proxy-mismatch` |
+| `SECURITY_GROUP_PORTS` | AWS | `security-group` + `expect-ports` | open inbound ports match the asserted list (catches exposure drift) | `unexpected-port` · `missing-port` |
+| `SSM_PARAMETER` | AWS | `ssm-param` + `expect-value` | a Parameter Store value matches the asserted one (values redacted in output) | `missing-parameter` · `value-mismatch` |
+
+`DNS_CNAME`, `SECURITY_GROUP_PORTS`, and `SSM_PARAMETER` take their intended
+state as **inline assertions** (per-invocation flags), not a maintained
+desired-state file — the caller asserts a fact they already know, the same way a
+test assertion does.
 
 A run evaluates every registered contract that `AppliesTo` the target — pass the
 keys for the contracts you want. Providers each contract needs are read **once**

@@ -62,6 +62,14 @@ const (
 	// DNS_CNAME modes (missing is shared with ACM_DNS_VALIDATION).
 	FailureWrongTarget   FailureMode = "wrong-target"   // record points elsewhere
 	FailureProxyMismatch FailureMode = "proxy-mismatch" // proxy status not as asserted
+
+	// SECURITY_GROUP_PORTS modes.
+	FailureUnexpectedPort FailureMode = "unexpected-port" // a port open that isn't intended
+	FailureMissingPort    FailureMode = "missing-port"    // an intended port not open
+
+	// SSM_PARAMETER modes.
+	FailureMissingParameter FailureMode = "missing-parameter" // parameter absent
+	FailureValueMismatch    FailureMode = "value-mismatch"    // parameter value differs
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

@@ -30,5 +30,6 @@ func init() {
 		dnsCnameContract{},
 		securityGroupContract{},
 		ssmEnvContract{},
+		cognitoGoogleIDPContract{},
 	)
 }

@@ -50,6 +50,7 @@ func main() {
 		"expect-ports":      fs.String("expect-ports", "", "asserted inbound port list, e.g. 22,443 — SECURITY_GROUP_PORTS"),
 		"ssm-param":         fs.String("ssm-param", "", "SSM Parameter Store name — SSM_PARAMETER (with --expect-value)"),
 		"expect-value":      fs.String("expect-value", "", "asserted parameter value — SSM_PARAMETER"),
+		"cognito-pool":      fs.String("cognito-pool", "", "Cognito user pool id — COGNITO_GOOGLE_IDP (Cognito-side Google federation readiness)"),
 	}
 	_ = fs.Parse(os.Args[2:])
 

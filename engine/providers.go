@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	cip "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
@@ -57,6 +58,7 @@ type AWSProvider struct {
 	ec2     *ec2.Client
 	iam     *iam.Client
 	ssm     *ssm.Client
+	cognito *cip.Client
 	initErr error
 
 	certs     map[string]awsCertMemo
@@ -67,6 +69,7 @@ type AWSProvider struct {
 	roles     map[string]awsRoleMemo
 	sgs       map[string]awsSGMemo
 	params    map[string]awsParamMemo
+	cognitos  map[string]awsCognitoMemo
 	readErr   error // first hard read error (auth/API), for health
 }
 
@@ -102,6 +105,10 @@ type awsParamMemo struct {
 	st  SSMParamState
 	err error
 }
+type awsCognitoMemo struct {
+	st  CognitoState
+	err error
+}
 
 func newAWSProvider(ctx context.Context) *AWSProvider {
 	p := &AWSProvider{
@@ -113,6 +120,7 @@ func newAWSProvider(ctx context.Context) *AWSProvider {
 		roles:     map[string]awsRoleMemo{},
 		sgs:       map[string]awsSGMemo{},
 		params:    map[string]awsParamMemo{},
+		cognitos:  map[string]awsCognitoMemo{},
 	}
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
@@ -127,6 +135,7 @@ func newAWSProvider(ctx context.Context) *AWSProvider {
 	p.ec2 = ec2.NewFromConfig(cfg)
 	p.iam = iam.NewFromConfig(cfg)
 	p.ssm = ssm.NewFromConfig(cfg)
+	p.cognito = cip.NewFromConfig(cfg)
 	return p
 }
 
@@ -238,6 +247,21 @@ func (p *AWSProvider) SSMParameter(ctx context.Context, name string) (SSMParamSt
 	}
 	st, err := ReadSSMParameter(ctx, p.ssm, name)
 	p.params[name] = awsParamMemo{st, err}
+	p.note(err)
+	return st, err
+}
+
+// Cognito reads a user pool's hosted domain + Google IdP client id, memoized.
+// Uses the provider's region (the pool must live there).
+func (p *AWSProvider) Cognito(ctx context.Context, poolID string) (CognitoState, error) {
+	if p.initErr != nil {
+		return CognitoState{}, p.initErr
+	}
+	if m, ok := p.cognitos[poolID]; ok {
+		return m.st, m.err
+	}
+	st, err := ReadCognito(ctx, p.cognito, p.cfg.Region, poolID)
+	p.cognitos[poolID] = awsCognitoMemo{st, err}
 	p.note(err)
 	return st, err
 }

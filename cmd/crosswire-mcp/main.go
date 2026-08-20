@@ -114,8 +114,11 @@ func toolSchema() map[string]any {
 					"type":        "string",
 					"description": "Optional ALB name. When set, also runs the ACM_SNI_ATTACHMENT contract (is the cert actually attached to this load balancer's HTTPS listener).",
 				},
+				"cognito_pool": map[string]any{
+					"type":        "string",
+					"description": "Optional Cognito user pool id. Runs COGNITO_GOOGLE_IDP (verifies Cognito's Google-federation setup and surfaces the callback URL to confirm in Google by hand — the Google side has no API and can't be auto-checked).",
+				},
 			},
-			"required": []string{"domain"},
 		},
 	}
 }
@@ -127,8 +130,9 @@ func callTool(params json.RawMessage) map[string]any {
 	var p struct {
 		Name      string `json:"name"`
 		Arguments struct {
-			Domain string `json:"domain"`
-			ALB    string `json:"alb"`
+			Domain      string `json:"domain"`
+			ALB         string `json:"alb"`
+			CognitoPool string `json:"cognito_pool"`
 		} `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -137,13 +141,19 @@ func callTool(params json.RawMessage) map[string]any {
 	if p.Name != "crosswire_verify" {
 		return textResult(true, "unknown tool: "+p.Name)
 	}
-	if p.Arguments.Domain == "" {
-		return textResult(true, "missing required parameter: domain")
-	}
 
-	target := engine.Target{"domain": p.Arguments.Domain}
-	if p.Arguments.ALB != "" {
-		target["alb"] = p.Arguments.ALB
+	target := engine.Target{}
+	for k, v := range map[string]string{
+		"domain":       p.Arguments.Domain,
+		"alb":          p.Arguments.ALB,
+		"cognito-pool": p.Arguments.CognitoPool,
+	} {
+		if v != "" {
+			target[k] = v
+		}
+	}
+	if len(target) == 0 {
+		return textResult(true, "no target given (provide at least domain, or cognito_pool+google_creds, etc.)")
 	}
 
 	rep, err := engine.Verify(target)

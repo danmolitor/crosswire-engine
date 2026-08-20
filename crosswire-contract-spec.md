@@ -85,10 +85,13 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 - **Failure modes** *(proposed)*: `trust-policy-missing-repo` · `wrong-branch-scope` (trust policy covers the repo but a different branch than the one actually deploying) · `provider-not-configured`
 
 ### `callback-registered` — Cognito ↔ Google OAuth
-**Status: 📋 Specified — the other contract discussed at length**
-- **Providers:** AWS (cognito-app-client) → Google (google-oauth-client, local file read)
-- **Verifies:** Every Cognito callback URL appears verbatim in Google's registered redirect URIs.
-- **Failure modes** *(proposed)*: `unregistered-callback` (Cognito has a callback Google doesn't know about) · `scheme-mismatch` (e.g. `http` vs `https`, trailing slash) · `google-side-unreadable` (no live API — depends on local credentials file being current; flag this dependency loudly)
+**Status: ✅ Proven (Cognito half only), shipped as `COGNITO_GOOGLE_IDP`. Google half moved to Deliberately Not Covered.**
+
+The naive framing (compare Cognito callbacks to Google's redirect URIs) ran into a hard wall: **there is no way to read Google's registered redirect URIs at all** — the downloaded `client_secret.json` does not contain them for web OAuth clients, and Google exposes no API/endpoint for it (Okta does; Google doesn't). The only source of truth is the Google console, viewed by eye. Verifying against a hand-maintained file instead would mean checking Cognito against *our own memory* of Google's state — exactly the trust-a-claim-you-can't-verify failure the whole tool exists to prevent.
+
+So the contract was split, honestly:
+- **Shipped (`COGNITO_GOOGLE_IDP`, AWS-only):** verifies the checkable half — Cognito is internally set up to federate Google (has a hosted domain, so a callback URL exists; has a Google identity provider). Constructs the exact `…/oauth2/idpresponse` URL and, on PASS, hands it over with an explicit "confirm this in Google BY HAND — no API to check it" note. A PASS never claims the Google side is registered. Live PASS proven against pool `us-east-2_3lKangE0a`; `no-hosted-domain` / `no-google-idp` unit-tested.
+- **Not covered (Google half):** see Part 3.
 
 ### `hosts` — EC2 ↔ systemd/env (composite)
 **Status: 📋 Specified**
@@ -116,6 +119,7 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 | `sends-email` / Brevo sender verification | Phase 4b stub — scoped but not started |
 | `bucket-access` (S3 IAM policy check) | Not yet a reader; policy-simulation logic needed, nontrivial |
 | Google consent screen status | No API exists for this — permanently manual, cannot be automated |
+| Google OAuth **registered redirect URIs** | No API, endpoint, or file reports a client's registered redirect URIs — the downloaded `client_secret.json` omits them for web clients, and Google offers no read path (unlike Okta). Console-only, verified by eye. The Cognito-side readiness is checked by `COGNITO_GOOGLE_IDP`, which surfaces the exact URL to confirm manually. |
 
 ---
 

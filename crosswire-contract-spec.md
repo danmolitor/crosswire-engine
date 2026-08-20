@@ -41,20 +41,20 @@ Failure modes below follow the pattern established by `ACM_DNS_VALIDATION`: dist
 *What two independently-managed resources owe each other. This is where the actual product lives.*
 
 ### `dns-validation` — ACM ↔ Cloudflare
-**Status: ✅ Proven** (this is `ACM_DNS_VALIDATION`, live-tested on `anomica.ai` and `terravuedata.com`)
+**Status: ✅ Proven** (this is `ACM_DNS_VALIDATION`, live-tested on `anomica.ai`; also live PASS on subdomain `staging.anomica.ai` in a second region us-east-2 with zone auto-resolution)
 - **Providers:** AWS (acm-cert) → Cloudflare
 - **Read order:** AWS first — Cloudflare's target record name comes from AWS's expected value; if AWS is unreadable, contract is UNKNOWN, not guessed.
 - **Verifies:** The DNS validation CNAME ACM expects exists in Cloudflare, unproxied, with the correct target value.
 - **Failure modes:** `missing` (no record found) · `proxied` (record exists, proxy enabled — blocks ACM's crawler) · `mismatch` (record exists, unproxied, wrong value)
 
 ### `sni-attachment` — ACM ↔ ALB
-**Status: 🔨 Built** — implemented, unit-tested (all four states), wiring-verified against real AWS. Live PASS/FAIL pending a real ALB with an HTTPS listener.
+**Status: 🔨 Built** — implemented, unit-tested (all four states). Real live FAIL (`listener-missing`) against `crosswire-alb` (HTTP-only). PASS pending an HTTPS listener that serves the cert; `wrong-cert-serving` needs a second cert in-region to reproduce.
 - **Providers:** AWS only (acm-cert, alb)
 - **Verifies:** The certificate's ARN is actually present in the ALB's HTTPS listener certificate list — a cert can be perfectly valid and issued while not being the one actually serving traffic.
 - **Failure modes** *(proposed)*: `not-attached` (cert ISSUED, ARN absent from listener) · `listener-missing` (no HTTPS listener exists at all) · `wrong-cert-serving` (a different, valid cert is attached instead)
 
 ### `routes-to` — ALB ↔ Target Group
-**Status: 🔨 Built** — implemented (`ALB_ROUTES_TO_TG`), unit-tested, wiring-verified against real AWS. Live PASS/FAIL pending a real ALB + target group. `unhealthy-targets` split out as its own future contract per the mode-vs-contract heuristic (distinct read: DescribeTargetHealth).
+**Status: ✅ Proven** — implemented (`ALB_ROUTES_TO_TG`), unit-tested, and live-tested against real AWS (`crosswire-alb` → `crosswire-tg`): real PASS and real FAIL (`wrong-target-group`, asserting `anomica-tg`). `unhealthy-targets` split out as its own future contract per the mode-vs-contract heuristic (distinct read: DescribeTargetHealth).
 - **Providers:** AWS only (alb, target-group)
 - **Verifies:** The ALB's listener rule actually forwards to the intended target group.
 - **Failure modes** *(proposed)*: `no-rule-match` (no listener rule routes to this TG) · `wrong-target-group` (rule exists, points elsewhere) · `unhealthy-targets` (routes correctly, but 0 healthy registered targets — arguably its own contract, flagged for a naming decision)

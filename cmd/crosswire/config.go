@@ -29,6 +29,7 @@ type fileConfig struct {
 	Cognito struct {
 		PoolID       string `yaml:"pool_id,omitempty"`
 		DomainPrefix string `yaml:"domain_prefix,omitempty"` // informational; the contract discovers the live domain
+		CustomDomain string `yaml:"custom_domain,omitempty"` // informational; set instead of domain_prefix when the pool uses one
 	} `yaml:"cognito,omitempty"`
 	GitHub struct {
 		Repo   string `yaml:"repo,omitempty"`

@@ -102,6 +102,30 @@ func ResolveZone(ctx context.Context, token, recordName string) (string, error) 
 	return best, nil
 }
 
+// CFZoneInfo is minimal identifying info for a Cloudflare zone (for setup's
+// picker).
+type CFZoneInfo struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+// ListCloudflareZones lists the zones the token can see. Read-only, Zone:Read —
+// the same GET /zones call ResolveZone already makes, so no new permission.
+func ListCloudflareZones(ctx context.Context, token string) ([]CFZoneInfo, error) {
+	var res cfZonesResponse
+	if err := cfGet(ctx, token, cfAPIBase+"/zones?per_page=50", &res); err != nil {
+		return nil, err
+	}
+	if !res.Success {
+		return nil, cfErr(res.Errors)
+	}
+	out := make([]CFZoneInfo, 0, len(res.Result))
+	for _, z := range res.Result {
+		out = append(out, CFZoneInfo{Name: z.Name, ID: z.ID})
+	}
+	return out, nil
+}
+
 func cfZoneID(ctx context.Context, token, domain string) (string, error) {
 	var res cfZonesResponse
 	if err := cfGet(ctx, token, cfAPIBase+"/zones?name="+domain, &res); err != nil {

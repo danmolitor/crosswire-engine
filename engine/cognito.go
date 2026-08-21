@@ -28,6 +28,35 @@ type CognitoState struct {
 	GoogleClientID string `json:"google_client_id"`
 }
 
+// CognitoPoolInfo is minimal identifying info for a user pool (for setup's
+// picker).
+type CognitoPoolInfo struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+// ListCognitoPools lists user pools in the region. Uses cognito-idp:ListUserPools
+// — which the contract readers do NOT use (they use DescribeUserPool). Setup
+// treats this as optional (falls back to prompting for a pool id if it's not
+// granted), so it never becomes a required permission.
+func ListCognitoPools(ctx context.Context, cli *cip.Client) ([]CognitoPoolInfo, error) {
+	var out []CognitoPoolInfo
+	var next *string
+	for {
+		page, err := cli.ListUserPools(ctx, &cip.ListUserPoolsInput{MaxResults: aws.Int32(60), NextToken: next})
+		if err != nil {
+			return out, err
+		}
+		for _, p := range page.UserPools {
+			out = append(out, CognitoPoolInfo{Name: aws.ToString(p.Name), ID: aws.ToString(p.Id)})
+		}
+		if page.NextToken == nil {
+			return out, nil
+		}
+		next = page.NextToken
+	}
+}
+
 // ReadCognito reads a user pool's hosted domain and constructs the Google→Cognito
 // idpresponse URL, plus (best-effort) the Google IdP's client id. Read-only:
 // cognito-idp:DescribeUserPool, cognito-idp:DescribeIdentityProvider. A missing

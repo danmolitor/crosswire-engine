@@ -22,7 +22,8 @@ cloudflare:
 
 cognito:
   pool_id: us-east-1_xxxxx  # CALLBACK_REGISTERED
-  domain_prefix: ""         # informational; the contract discovers the live domain
+  domain_prefix: ""         # informational; set by `crosswire setup` from the pool
+  # custom_domain: ""       # informational; used instead of domain_prefix if the pool has one
 
 github:
   repo: your-org/your-repo  # GITHUB_OIDC_ASSUMES_ROLE

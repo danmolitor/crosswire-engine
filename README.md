@@ -115,12 +115,24 @@ you pick — no hand-copying IDs:
 crosswire setup            # writes/updates ./crosswire.yaml
 ```
 
-It uses the AWS profile/region from `crosswire.yaml` (or prompts), then for each
-of EC2 instances, load balancers, target groups, ACM certificates, and security
-groups prints a short numbered list to pick from (or skip). It only *reads*
-(the same Describe/List calls the contracts already use — no new permissions),
-confirms before writing, makes no relationship guesses (you pick each resource
-yourself), and preserves any Cloudflare/Cognito/GitHub sections it doesn't touch.
+It walks you through picking, one resource type at a time:
+
+- **AWS** (profile/region from `crosswire.yaml`, or prompts): EC2 instances,
+  load balancers, ACM certificates, security groups → `ec2`, `alb`, `domain`,
+  `security_group`.
+- **Cloudflare**: if `CLOUDFLARE_API_TOKEN` isn't in your environment it prompts
+  for it (and reminds you to export it going forward — the token is **never**
+  written to the config), then lists the zones the token can see → `cloudflare.zone`.
+- **Cognito**: lists user pools, and for the one you pick resolves its hosted
+  domain → `cognito.pool_id` + `cognito.domain_prefix`.
+
+It only *reads* — the same Describe/List calls the contracts already use, no new
+permission (the Cognito pool *listing* uses `ListUserPools` if granted and
+otherwise falls back to prompting for the pool id, so it never becomes a
+requirement). It confirms before writing, makes no relationship guesses (you
+pick each resource yourself, and never a "correct" value — target groups,
+instance profiles, ports etc. stay call-time flags), and preserves the GitHub
+section it doesn't touch.
 
 **Config-driven (recommended).** Or copy `crosswire.example.yaml` to
 `crosswire.yaml` by hand, fill in your addressing once, then run a contract by

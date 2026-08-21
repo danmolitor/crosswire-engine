@@ -13,10 +13,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
+	cip "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	elbv2 "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"gopkg.in/yaml.v3"
+
+	"crosswire/engine"
 )
 
 // runSetup is an interactive picker that populates the AWS addressing in a
@@ -84,15 +87,25 @@ func runSetup(configPath string) error {
 		cfg.SecurityGroup = v
 	}
 
+	// --- Cloudflare ---
+	enteredCFToken := setupCloudflare(ctx, in, cfg)
+
+	// --- Cognito ---
+	setupCognito(ctx, in, cfg, awsCfg, region)
+
 	fmt.Printf("\nAbout to write %s:\n", configPath)
-	fmt.Printf("  aws.profile:    %s\n", orDash(cfg.AWS.Profile))
-	fmt.Printf("  aws.region:     %s\n", cfg.AWS.Region)
-	fmt.Printf("  domain:         %s\n", orDash(cfg.Domain))
-	fmt.Printf("  alb:            %s\n", orDash(cfg.ALB))
-	fmt.Printf("  ec2:            %s\n", orDash(cfg.EC2))
-	fmt.Printf("  security_group: %s\n", orDash(cfg.SecurityGroup))
-	if hasNonAWSSections(cfg) {
-		fmt.Println("  (existing cloudflare / cognito / github sections preserved)")
+	row := func(label, val string) { fmt.Printf("  %-17s %s\n", label, val) }
+	row("aws.profile:", orDash(cfg.AWS.Profile))
+	row("aws.region:", cfg.AWS.Region)
+	row("domain:", orDash(cfg.Domain))
+	row("alb:", orDash(cfg.ALB))
+	row("ec2:", orDash(cfg.EC2))
+	row("security_group:", orDash(cfg.SecurityGroup))
+	row("cloudflare.zone:", orDash(cfg.Cloudflare.Zone))
+	row("cognito.pool_id:", orDash(cfg.Cognito.PoolID))
+	row("cognito.domain:", orDash(firstNonEmpty(cfg.Cognito.DomainPrefix, cfg.Cognito.CustomDomain)))
+	if cfg.GitHub.Repo != "" {
+		fmt.Println("  (existing github section preserved)")
 	}
 	fmt.Println("  note: expected counterparts stay call-time flags —")
 	fmt.Println("        ALB_ROUTES_TO_TG needs --target-group, EC2_INSTANCE_PROFILE needs")
@@ -111,10 +124,89 @@ func runSetup(configPath string) error {
 		return err
 	}
 	fmt.Printf("Wrote %s.\n", configPath)
+	if enteredCFToken {
+		fmt.Println("Note: the Cloudflare token you entered was NOT saved to the config (no secrets there).")
+		fmt.Println("      Set it as an env var so runs pick it up:  export CLOUDFLARE_API_TOKEN=...")
+	}
 	fmt.Println("Next: crosswire verify --contract <name>  (see: crosswire verify)")
-	fmt.Println("Note: this configured AWS only. The Cloudflare/Cognito contracts also need")
-	fmt.Println("      CLOUDFLARE_API_TOKEN set in your environment.")
 	return nil
+}
+
+// setupCloudflare handles the Cloudflare token check + zone picker. Returns true
+// if the user entered the token interactively (so we can remind them to set it
+// as an env var). The token is never written to the config.
+func setupCloudflare(ctx context.Context, in *bufio.Reader, cfg *fileConfig) bool {
+	fmt.Println("\n── Cloudflare zones (ACM_DNS_VALIDATION, DNS_CNAME) ──")
+	token := os.Getenv("CLOUDFLARE_API_TOKEN")
+	entered := false
+	if token == "" {
+		fmt.Println("  CLOUDFLARE_API_TOKEN is not set in the environment.")
+		token = ask(in, "  Cloudflare API token (Zone:Read — blank to skip Cloudflare)", "")
+		entered = token != ""
+	}
+	if token == "" {
+		fmt.Println("  (skipped — no token)")
+		return false
+	}
+	zones, err := engine.ListCloudflareZones(ctx, token)
+	if err != nil {
+		fmt.Printf("  (could not list zones: %v — skipping)\n", err)
+		return entered
+	}
+	items := make([]choice, 0, len(zones))
+	for _, z := range zones {
+		items = append(items, choice{label: fmt.Sprintf("%-28s %s", z.Name, z.ID), value: z.Name})
+	}
+	if v, ok := pick(ctx, in, "Cloudflare zone", items); ok {
+		cfg.Cloudflare.Zone = v
+	}
+	return entered
+}
+
+// setupCognito lists user pools (via the optional ListUserPools; falls back to
+// prompting for the id if it isn't granted), then resolves the selected pool's
+// domain with the already-used DescribeUserPool and writes pool_id + domain.
+func setupCognito(ctx context.Context, in *bufio.Reader, cfg *fileConfig, awsCfg aws.Config, region string) {
+	fmt.Println("\n── Cognito user pools (CALLBACK_REGISTERED) ──")
+	cipc := cip.NewFromConfig(awsCfg)
+
+	poolID := ""
+	pools, err := engine.ListCognitoPools(ctx, cipc)
+	switch {
+	case err != nil:
+		fmt.Printf("  (could not list pools — cognito-idp:ListUserPools not granted? %v)\n", err)
+		poolID = ask(in, "  Cognito user pool id (or blank to skip)", "")
+	case len(pools) == 0:
+		fmt.Println("  (none found — skipping)")
+	default:
+		items := make([]choice, 0, len(pools))
+		for _, p := range pools {
+			items = append(items, choice{label: fmt.Sprintf("%-24s %s", p.Name, p.ID), value: p.ID})
+		}
+		if v, ok := pick(ctx, in, "user pool", items); ok {
+			poolID = v
+		}
+	}
+	if poolID == "" {
+		return
+	}
+	cfg.Cognito.PoolID = poolID
+
+	// Resolve the pool's domain (addressing — which pool, not an assertion).
+	cog, err := engine.ReadCognito(ctx, cipc, region, poolID)
+	if err != nil {
+		fmt.Printf("  (wrote pool_id; could not read its domain: %v)\n", err)
+		return
+	}
+	if cog.CustomDomain != "" {
+		cfg.Cognito.CustomDomain = cog.CustomDomain
+		cfg.Cognito.DomainPrefix = ""
+		fmt.Printf("  -> pool %s (custom domain %s)\n", poolID, cog.CustomDomain)
+	} else {
+		cfg.Cognito.DomainPrefix = cog.Domain
+		cfg.Cognito.CustomDomain = ""
+		fmt.Printf("  -> pool %s (domain prefix %s)\n", poolID, orDash(cog.Domain))
+	}
 }
 
 // --- input helpers ---
@@ -264,10 +356,6 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
-}
-
-func hasNonAWSSections(c *fileConfig) bool {
-	return c.Cloudflare.Zone != "" || c.Cognito.PoolID != "" || c.GitHub.Repo != ""
 }
 
 func orDash(s string) string {

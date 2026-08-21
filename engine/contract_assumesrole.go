@@ -19,9 +19,7 @@ type assumesRoleContract struct{}
 
 func (assumesRoleContract) Name() string        { return ContractAssumesRole }
 func (assumesRoleContract) Providers() []string { return []string{"aws"} }
-func (assumesRoleContract) AppliesTo(t Target) bool {
-	return t.Has("iam-role") && t.Has("github-repo")
-}
+func (assumesRoleContract) RequiredKeys() []string { return []string{"iam-role", "github-repo"} }
 
 func (assumesRoleContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	roleName := t.Get("iam-role")

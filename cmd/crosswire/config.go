@@ -37,14 +37,19 @@ type fileConfig struct {
 
 	// Resource identifiers for the remaining contracts (names/IDs of things
 	// that exist — not asserted values).
-	ALB             string `yaml:"alb,omitempty"`
-	TargetGroup     string `yaml:"target_group,omitempty"`
-	EC2             string `yaml:"ec2,omitempty"`
-	InstanceProfile string `yaml:"instance_profile,omitempty"`
-	IAMRole         string `yaml:"iam_role,omitempty"`
-	SecurityGroup   string `yaml:"security_group,omitempty"`
-	SSMParam        string `yaml:"ssm_param,omitempty"`
-	CFRecord        string `yaml:"cf_record,omitempty"`
+	//
+	// NOTE: the "expected counterpart" of a pair contract — the intended
+	// target group (ALB_ROUTES_TO_TG) and the intended instance profile
+	// (EC2_INSTANCE_PROFILE) — is deliberately NOT here. Those assert what
+	// "correct" looks like, so they're supplied as call-time flags
+	// (--target-group, --instance-profile), same as --expect-ports /
+	// --expect-value / --cf-expect-*.
+	ALB           string `yaml:"alb,omitempty"`
+	EC2           string `yaml:"ec2,omitempty"`
+	IAMRole       string `yaml:"iam_role,omitempty"`
+	SecurityGroup string `yaml:"security_group,omitempty"`
+	SSMParam      string `yaml:"ssm_param,omitempty"`
+	CFRecord      string `yaml:"cf_record,omitempty"`
 }
 
 // loadConfig reads a targets file. If required is false and the file is absent,
@@ -91,12 +96,12 @@ func (c *fileConfig) target() engine.Target {
 	put("github-repo", c.GitHub.Repo)
 	put("github-branch", c.GitHub.Branch)
 	put("alb", c.ALB)
-	put("target-group", c.TargetGroup)
 	put("ec2", c.EC2)
-	put("instance-profile", c.InstanceProfile)
 	put("iam-role", c.IAMRole)
 	put("security-group", c.SecurityGroup)
 	put("ssm-param", c.SSMParam)
 	put("cf-record", c.CFRecord)
+	// target-group and instance-profile are intentionally NOT sourced from the
+	// config — they are call-time flags.
 	return t
 }

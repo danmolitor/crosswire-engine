@@ -19,8 +19,8 @@ type securityGroupContract struct{}
 
 func (securityGroupContract) Name() string        { return ContractSecurityGroupPorts }
 func (securityGroupContract) Providers() []string { return []string{"aws"} }
-func (securityGroupContract) AppliesTo(t Target) bool {
-	return t.Has("security-group") && t.Has("expect-ports")
+func (securityGroupContract) RequiredKeys() []string {
+	return []string{"security-group", "expect-ports"}
 }
 
 func (securityGroupContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {

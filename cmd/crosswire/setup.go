@@ -75,10 +75,6 @@ func runSetup(configPath string) error {
 	if v, ok := pick(ctx, in, "load balancer", listALBs(ctx, elbc)); ok {
 		cfg.ALB = v
 	}
-	fmt.Println("\n── Target groups (ALB_ROUTES_TO_TG) ──")
-	if v, ok := pick(ctx, in, "target group", listTGs(ctx, elbc)); ok {
-		cfg.TargetGroup = v
-	}
 	fmt.Println("\n── ACM certificates (ACM_SNI_ATTACHMENT, ACM_DNS_VALIDATION) ──")
 	if v, ok := pick(ctx, in, "certificate domain", listCerts(ctx, acmc)); ok {
 		cfg.Domain = v
@@ -93,14 +89,14 @@ func runSetup(configPath string) error {
 	fmt.Printf("  aws.region:     %s\n", cfg.AWS.Region)
 	fmt.Printf("  domain:         %s\n", orDash(cfg.Domain))
 	fmt.Printf("  alb:            %s\n", orDash(cfg.ALB))
-	fmt.Printf("  target_group:   %s\n", orDash(cfg.TargetGroup))
 	fmt.Printf("  ec2:            %s\n", orDash(cfg.EC2))
 	fmt.Printf("  security_group: %s\n", orDash(cfg.SecurityGroup))
 	if hasNonAWSSections(cfg) {
 		fmt.Println("  (existing cloudflare / cognito / github sections preserved)")
 	}
-	fmt.Println("  note: EC2_INSTANCE_PROFILE also needs --instance-profile at run time;")
-	fmt.Println("        SECURITY_GROUP_PORTS also needs --expect-ports (asserted values stay flags).")
+	fmt.Println("  note: expected counterparts stay call-time flags —")
+	fmt.Println("        ALB_ROUTES_TO_TG needs --target-group, EC2_INSTANCE_PROFILE needs")
+	fmt.Println("        --instance-profile, SECURITY_GROUP_PORTS needs --expect-ports.")
 
 	if strings.ToLower(ask(in, "\nWrite "+configPath+"? [y/N]", "")) != "y" {
 		fmt.Println("Aborted — nothing written.")
@@ -115,6 +111,9 @@ func runSetup(configPath string) error {
 		return err
 	}
 	fmt.Printf("Wrote %s.\n", configPath)
+	fmt.Println("Next: crosswire verify --contract <name>  (see: crosswire verify)")
+	fmt.Println("Note: this configured AWS only. The Cloudflare/Cognito contracts also need")
+	fmt.Println("      CLOUDFLARE_API_TOKEN set in your environment.")
 	return nil
 }
 
@@ -201,21 +200,6 @@ func listALBs(ctx context.Context, cli *elbv2.Client) []choice {
 		items = append(items, choice{
 			label: fmt.Sprintf("%-26s %-12s %s", aws.ToString(lb.LoadBalancerName), string(lb.Type), state),
 			value: aws.ToString(lb.LoadBalancerName),
-		})
-	}
-	return items
-}
-
-func listTGs(ctx context.Context, cli *elbv2.Client) []choice {
-	out, err := cli.DescribeTargetGroups(ctx, &elbv2.DescribeTargetGroupsInput{})
-	if err != nil {
-		return listErr("target groups", err)
-	}
-	var items []choice
-	for _, tg := range out.TargetGroups {
-		items = append(items, choice{
-			label: fmt.Sprintf("%-26s %s:%d", aws.ToString(tg.TargetGroupName), string(tg.Protocol), aws.ToInt32(tg.Port)),
-			value: aws.ToString(tg.TargetGroupName),
 		})
 	}
 	return items

@@ -54,9 +54,9 @@ func main() {
 	addr := map[string]*string{
 		"domain":           fs.String("domain", "", "cert/record domain (or set in config)"),
 		"alb":              fs.String("alb", "", "ALB name (or config)"),
-		"target-group":     fs.String("target-group", "", "target group name (or config)"),
+		"target-group":     fs.String("target-group", "", "ALB_ROUTES_TO_TG: intended target group (call-time flag, not config)"),
 		"ec2":              fs.String("ec2", "", "EC2 instance id or Name (or config)"),
-		"instance-profile": fs.String("instance-profile", "", "IAM instance profile name (or config)"),
+		"instance-profile": fs.String("instance-profile", "", "EC2_INSTANCE_PROFILE: intended instance profile (call-time flag, not config)"),
 		"iam-role":         fs.String("iam-role", "", "IAM role name (or config)"),
 		"github-repo":      fs.String("github-repo", "", "org/repo (or config)"),
 		"github-branch":    fs.String("github-branch", "", "branch (or config)"),

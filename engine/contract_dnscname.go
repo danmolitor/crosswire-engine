@@ -18,9 +18,7 @@ type dnsCnameContract struct{}
 
 func (dnsCnameContract) Name() string        { return ContractDNSCname }
 func (dnsCnameContract) Providers() []string { return []string{"cloudflare"} }
-func (dnsCnameContract) AppliesTo(t Target) bool {
-	return t.Has("cf-record") && t.Has("cf-expect-target")
-}
+func (dnsCnameContract) RequiredKeys() []string { return []string{"cf-record", "cf-expect-target"} }
 
 func (dnsCnameContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	name := t.Get("cf-record")

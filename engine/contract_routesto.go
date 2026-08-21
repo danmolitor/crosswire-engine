@@ -17,9 +17,7 @@ type routesToContract struct{}
 
 func (routesToContract) Name() string        { return ContractRoutesTo }
 func (routesToContract) Providers() []string { return []string{"aws"} }
-func (routesToContract) AppliesTo(t Target) bool {
-	return t.Has("alb") && t.Has("target-group")
-}
+func (routesToContract) RequiredKeys() []string { return []string{"alb", "target-group"} }
 
 func (routesToContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	albName, tgName := t.Get("alb"), t.Get("target-group")

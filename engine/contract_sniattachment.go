@@ -19,9 +19,7 @@ type sniAttachmentContract struct{}
 
 func (sniAttachmentContract) Name() string        { return ContractSNIAttachment }
 func (sniAttachmentContract) Providers() []string { return []string{"aws"} }
-func (sniAttachmentContract) AppliesTo(t Target) bool {
-	return t.Has("domain") && t.Has("alb")
-}
+func (sniAttachmentContract) RequiredKeys() []string { return []string{"domain", "alb"} }
 
 func (sniAttachmentContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	domain, albName := t.Domain(), t.Get("alb")

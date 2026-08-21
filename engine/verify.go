@@ -68,6 +68,26 @@ func normalizeContractName(s string) string {
 	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), "-", "_"))
 }
 
+// missingKeys returns the contract's required Target keys that aren't present.
+func missingKeys(c Contract, t Target) []string {
+	var missing []string
+	for _, k := range c.RequiredKeys() {
+		if !t.Has(k) {
+			missing = append(missing, k)
+		}
+	}
+	return missing
+}
+
+// flagHints renders missing keys as the flags that supply them (--key ...).
+func flagHints(keys []string) string {
+	flags := make([]string, len(keys))
+	for i, k := range keys {
+		flags[i] = "--" + k
+	}
+	return strings.Join(flags, " ")
+}
+
 func verify(t Target, only map[string]bool) Report {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -82,18 +102,20 @@ func verify(t Target, only map[string]bool) Report {
 		if only != nil && !only[c.Name()] {
 			continue
 		}
+		missing := missingKeys(c, t)
 		switch {
-		case c.AppliesTo(t):
+		case len(missing) == 0:
 			applicable = append(applicable, c)
 			for _, prov := range c.Providers() {
 				needed[prov] = true
 			}
 		case only != nil:
-			// Explicitly selected but the target lacks its addressing — say so.
+			// Explicitly selected but the target lacks a required key — name it.
 			rep.Results = append(rep.Results, ContractResult{
 				Contract: c.Name(),
 				Status:   StatusUnknown,
-				Reason:   "target is missing the addressing this contract needs (check --config / flags)",
+				Reason: fmt.Sprintf("missing required target(s): %s — pass %s (or set in crosswire.yaml where supported)",
+					strings.Join(missing, ", "), flagHints(missing)),
 			})
 		}
 	}

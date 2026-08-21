@@ -29,10 +29,13 @@ github:
   branch: main
 
 alb: my-alb                 # ACM_SNI_ATTACHMENT, ALB_ROUTES_TO_TG
-target_group: my-tg         # ALB_ROUTES_TO_TG
 ec2: i-0123456789abcdef0    # EC2_INSTANCE_PROFILE
-instance_profile: my-profile # EC2_INSTANCE_PROFILE
 iam_role: my-oidc-role      # GITHUB_OIDC_ASSUMES_ROLE
 security_group: sg-0123     # SECURITY_GROUP_PORTS  (asserted ports are a flag: --expect-ports)
 ssm_param: /app/config/key  # SSM_PARAMETER         (asserted value is a flag: --expect-value)
 cf_record: app.example.com  # DNS_CNAME             (asserted target/proxy are flags: --cf-expect-*)
+
+# NOT here — the "expected counterpart" of a pair contract asserts what correct
+# looks like, so it's a call-time flag, not stored config:
+#   ALB_ROUTES_TO_TG      -> --target-group my-tg
+#   EC2_INSTANCE_PROFILE  -> --instance-profile my-profile

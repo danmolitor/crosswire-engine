@@ -14,7 +14,7 @@ type dnsValidationContract struct{}
 
 func (dnsValidationContract) Name() string            { return ContractACMDNSValidation }
 func (dnsValidationContract) Providers() []string     { return []string{"aws", "cloudflare"} }
-func (dnsValidationContract) AppliesTo(t Target) bool { return t.Has("domain") }
+func (dnsValidationContract) RequiredKeys() []string { return []string{"domain"} }
 
 func (dnsValidationContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	domain := t.Domain()

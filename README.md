@@ -130,7 +130,9 @@ name — no per-invocation flags for domains/IDs/zones:
 crosswire verify --contract acm-dns-validation   # reads domain/zone from crosswire.yaml
 crosswire verify --contract callback-registered  # reads cognito.pool_id
 crosswire verify                                 # run every contract the config addresses
-crosswire verify --config path/to/other.yaml --contract alb-routes-to-tg
+# pair contracts: addressing from config, the intended counterpart as a flag:
+crosswire verify --contract alb-routes-to-tg --target-group my-tg       # alb from config
+crosswire verify --contract ec2-instance-profile --instance-profile my-profile  # ec2 from config
 ```
 
 `crosswire.yaml` holds **addressing only** — domains, IDs, zones, profiles (see
@@ -163,9 +165,7 @@ github:
   repo: your-org/your-repo
   branch: main
 alb: my-alb
-target_group: my-tg
 ec2: i-0123456789abcdef0
-instance_profile: my-profile
 iam_role: my-oidc-role
 security_group: sg-0123
 ssm_param: /app/config/key
@@ -173,13 +173,16 @@ cf_record: app.example.com
 ```
 
 **Boundary — targets only, never intent.** This file holds *what exists and
-where*. It has no place for **expected values**: `SECURITY_GROUP_PORTS`'s port
-list, `SSM_PARAMETER`'s value, and `DNS_CNAME`'s target/proxy are supplied as
-flags at call time (`--expect-ports`, `--expect-value`, `--cf-expect-target`,
-`--cf-expect-proxied`) and are structurally absent from the config schema — so
+where*. It has no place for **expected values or intended counterparts**:
+`SECURITY_GROUP_PORTS`'s port list, `SSM_PARAMETER`'s value, `DNS_CNAME`'s
+target/proxy, and the "intended counterpart" of a pair contract
+(`ALB_ROUTES_TO_TG`'s target group, `EC2_INSTANCE_PROFILE`'s instance profile)
+are all supplied as flags at call time (`--expect-ports`, `--expect-value`,
+`--cf-expect-target`, `--cf-expect-proxied`, `--target-group`,
+`--instance-profile`) and are structurally absent from the config schema — so
 this file can't drift into a maintained desired-state / config-management
-surface. A contract that needs an expected value you didn't pass returns UNKNOWN,
-never a silent pass:
+surface. A contract that needs one you didn't pass returns UNKNOWN, never a
+silent pass:
 
 ```bash
 crosswire verify --contract security-group-ports --security-group sg-0123 --expect-ports 22,443

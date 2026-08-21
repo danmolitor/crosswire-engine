@@ -17,8 +17,8 @@ type hasInstanceProfileContract struct{}
 
 func (hasInstanceProfileContract) Name() string        { return ContractHasInstanceProfile }
 func (hasInstanceProfileContract) Providers() []string { return []string{"aws"} }
-func (hasInstanceProfileContract) AppliesTo(t Target) bool {
-	return t.Has("ec2") && t.Has("instance-profile")
+func (hasInstanceProfileContract) RequiredKeys() []string {
+	return []string{"ec2", "instance-profile"}
 }
 
 func (hasInstanceProfileContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {

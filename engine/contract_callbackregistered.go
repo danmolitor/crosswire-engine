@@ -36,9 +36,7 @@ type callbackRegisteredContract struct{}
 
 func (callbackRegisteredContract) Name() string        { return ContractCallbackRegistered }
 func (callbackRegisteredContract) Providers() []string { return []string{"aws", "google"} }
-func (callbackRegisteredContract) AppliesTo(t Target) bool {
-	return t.Has("cognito-pool")
-}
+func (callbackRegisteredContract) RequiredKeys() []string { return []string{"cognito-pool"} }
 
 func (callbackRegisteredContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	poolID := t.Get("cognito-pool")

@@ -19,9 +19,7 @@ type ssmEnvContract struct{}
 
 func (ssmEnvContract) Name() string        { return ContractSSMParameter }
 func (ssmEnvContract) Providers() []string { return []string{"aws"} }
-func (ssmEnvContract) AppliesTo(t Target) bool {
-	return t.Has("ssm-param") && t.Has("expect-value")
-}
+func (ssmEnvContract) RequiredKeys() []string { return []string{"ssm-param", "expect-value"} }
 
 func (ssmEnvContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	name, want := t.Get("ssm-param"), t.Get("expect-value")

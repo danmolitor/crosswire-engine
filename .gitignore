@@ -1,4 +1,7 @@
 /bin/
+/dist/
 *.exe
 .env
 .DS_Store
+# Real targets file — commit crosswire.example.yaml instead.
+/crosswire.yaml

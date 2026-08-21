@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 )
 
 // Verify is the one function that does the real work. The CLI, the MCP tool,
-// and any future CI action or dashboard all call this and nothing else — there
-// is no second copy of this logic anywhere.
+// and any future CI action or dashboard all call this (or VerifyOnly) and
+// nothing else — there is no second copy of this logic anywhere.
 //
 // It selects every registered contract applicable to the target, reads each
 // provider those contracts need exactly once (shared, read-only), evaluates the
@@ -25,33 +27,84 @@ import (
 // PASS. An empty target simply yields an UNKNOWN report (no applicable
 // contracts).
 func Verify(t Target) (Report, error) {
+	return verify(t, nil), nil
+}
+
+// VerifyOnly runs only the named contracts (still respecting each contract's
+// applicability). Names are matched case-insensitively with '-' and '_'
+// interchangeable, so "acm-dns-validation" selects "ACM_DNS_VALIDATION". A
+// selected contract whose addressing isn't present in the target yields an
+// UNKNOWN result explaining what's missing — never a silent no-op. An unknown
+// contract name is a caller error (returns an error).
+func VerifyOnly(t Target, names []string) (Report, error) {
+	valid := map[string]bool{}
+	for _, c := range registry {
+		valid[c.Name()] = true
+	}
+	only := map[string]bool{}
+	for _, n := range names {
+		nn := normalizeContractName(n)
+		if !valid[nn] {
+			return Report{}, fmt.Errorf("unknown contract %q (known: %s)", n, strings.Join(ContractNames(), ", "))
+		}
+		only[nn] = true
+	}
+	if len(only) == 0 {
+		return verify(t, nil), nil
+	}
+	return verify(t, only), nil
+}
+
+// ContractNames returns the names of all registered contracts.
+func ContractNames() []string {
+	out := make([]string, 0, len(registry))
+	for _, c := range registry {
+		out = append(out, c.Name())
+	}
+	return out
+}
+
+func normalizeContractName(s string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), "-", "_"))
+}
+
+func verify(t Target, only map[string]bool) Report {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	rep := Report{Domain: t.Domain(), CheckedAt: time.Now().UTC()}
 
-	// Select applicable contracts and the union of providers they need.
+	// Select contracts: those applicable to the target, restricted to `only`
+	// when a selection was given.
 	var applicable []Contract
 	needed := map[string]bool{}
 	for _, c := range registry {
-		if c.AppliesTo(t) {
+		if only != nil && !only[c.Name()] {
+			continue
+		}
+		switch {
+		case c.AppliesTo(t):
 			applicable = append(applicable, c)
 			for _, prov := range c.Providers() {
 				needed[prov] = true
 			}
+		case only != nil:
+			// Explicitly selected but the target lacks its addressing — say so.
+			rep.Results = append(rep.Results, ContractResult{
+				Contract: c.Name(),
+				Status:   StatusUnknown,
+				Reason:   "target is missing the addressing this contract needs (check --config / flags)",
+			})
 		}
 	}
-	if len(applicable) == 0 {
-		rep.OverallStatus = StatusUnknown
-		return rep, nil
-	}
 
-	// One read per provider, shared across contracts via memoization.
-	p := newProviders(ctx, needed)
-	for _, c := range applicable {
-		rep.Results = append(rep.Results, c.Evaluate(ctx, t, p))
+	if len(applicable) > 0 {
+		p := newProviders(ctx, needed)
+		for _, c := range applicable {
+			rep.Results = append(rep.Results, c.Evaluate(ctx, t, p))
+		}
+		rep.Providers = p.health(needed)
 	}
-	rep.Providers = p.health(needed)
 	rep.OverallStatus = overall(rep.Results)
-	return rep, nil
+	return rep
 }

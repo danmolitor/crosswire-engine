@@ -1,0 +1,38 @@
+# Crosswire targets file — copy to crosswire.yaml and fill in.
+#
+# This holds ADDRESSING ONLY: "what exists and where" — domains, IDs, zones,
+# profiles, resource names. It deliberately has NO place for asserted/expected
+# values (port lists, parameter values, expected CNAME targets/proxy). Those are
+# supplied at call time as flags (--expect-ports, --expect-value,
+# --cf-expect-target, --cf-expect-proxied) on purpose, so this file can never
+# become a maintained desired-state / config-management surface.
+#
+# Every field is optional; a contract runs only when its addressing is present.
+# Run one contract:  crosswire verify --contract acm-dns-validation
+# Run all applicable: crosswire verify
+
+aws:
+  profile: default          # ~/.aws profile name
+  region: us-east-1         # region the resources live in
+
+domain: example.com         # ACM_DNS_VALIDATION, ACM_SNI_ATTACHMENT
+
+cloudflare:
+  zone: example.com         # pins the Cloudflare zone (else auto-resolved)
+
+cognito:
+  pool_id: us-east-1_xxxxx  # CALLBACK_REGISTERED
+  domain_prefix: ""         # informational; the contract discovers the live domain
+
+github:
+  repo: your-org/your-repo  # GITHUB_OIDC_ASSUMES_ROLE
+  branch: main
+
+alb: my-alb                 # ACM_SNI_ATTACHMENT, ALB_ROUTES_TO_TG
+target_group: my-tg         # ALB_ROUTES_TO_TG
+ec2: i-0123456789abcdef0    # EC2_INSTANCE_PROFILE
+instance_profile: my-profile # EC2_INSTANCE_PROFILE
+iam_role: my-oidc-role      # GITHUB_OIDC_ASSUMES_ROLE
+security_group: sg-0123     # SECURITY_GROUP_PORTS  (asserted ports are a flag: --expect-ports)
+ssm_param: /app/config/key  # SSM_PARAMETER         (asserted value is a flag: --expect-value)
+cf_record: app.example.com  # DNS_CNAME             (asserted target/proxy are flags: --cf-expect-*)

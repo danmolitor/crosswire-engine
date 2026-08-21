@@ -1,78 +1,134 @@
-// Command crosswire is the CLI shell over engine.Verify.
+// Command crosswire is the CLI shell over engine.Verify / engine.VerifyOnly.
 //
-//	crosswire verify --domain example.com
+//	crosswire verify [--config crosswire.yaml] [--contract acm-dns-validation] [flags…]
+//	crosswire --version
 //
-// It prints a human-readable report to stdout and exits:
+// Addressing (domains, IDs, zones, profiles) comes from a targets file
+// (crosswire.yaml, auto-discovered or --config); asserted/expected values
+// (--expect-ports, --expect-value, --cf-expect-target, --cf-expect-proxied) are
+// always supplied as flags. Explicit flags override the config file.
 //
-//	0  PASS     — every contract agreed
-//	1  FAIL     — at least one contract failed
-//	2  UNKNOWN  — nothing failed, but something couldn't be verified
-//
-// so it composes with CI (any non-zero is "not a clean pass," and 1 vs 2 lets a
-// pipeline tell a real break from an unreadable provider).
+// Exit: 0 PASS · 1 FAIL · 2 UNKNOWN (or usage/error), so it composes with CI.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 
 	"crosswire/engine"
 )
 
+// version is overridable at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
 func main() {
-	// Load .env from the working dir if present; real environment variables
-	// already set take precedence (Load does not override).
 	_ = godotenv.Load()
 
+	if len(os.Args) >= 2 && isVersionArg(os.Args[1]) {
+		fmt.Printf("crosswire %s\n", version)
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "verify" {
 		usage()
 		os.Exit(2)
 	}
 
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
-	// Each flag feeds the target; a contract runs only when its keys are present.
-	flags := map[string]*string{
-		"domain":           fs.String("domain", "", "cert domain — ACM_DNS_VALIDATION (+ ACM_SNI_ATTACHMENT with --alb)"),
-		"alb":              fs.String("alb", "", "ALB name — ACM_SNI_ATTACHMENT (with --domain), ALB_ROUTES_TO_TG (with --target-group)"),
-		"target-group":     fs.String("target-group", "", "target group name — ALB_ROUTES_TO_TG (with --alb)"),
-		"ec2":              fs.String("ec2", "", "EC2 instance id or Name — EC2_INSTANCE_PROFILE (with --instance-profile)"),
-		"instance-profile": fs.String("instance-profile", "", "intended IAM instance profile — EC2_INSTANCE_PROFILE (with --ec2)"),
-		"iam-role":          fs.String("iam-role", "", "IAM role name — GITHUB_OIDC_ASSUMES_ROLE (with --github-repo)"),
-		"github-repo":       fs.String("github-repo", "", "org/repo — GITHUB_OIDC_ASSUMES_ROLE (with --iam-role)"),
-		"github-branch":     fs.String("github-branch", "", "optional branch to check for GITHUB_OIDC_ASSUMES_ROLE"),
-		"cf-record":         fs.String("cf-record", "", "Cloudflare CNAME name — DNS_CNAME (with --cf-expect-target)"),
-		"cf-expect-target":  fs.String("cf-expect-target", "", "asserted CNAME target — DNS_CNAME"),
-		"cf-expect-proxied": fs.String("cf-expect-proxied", "", "optional asserted proxy status (true|false) — DNS_CNAME"),
-		"security-group":    fs.String("security-group", "", "security group id or name — SECURITY_GROUP_PORTS (with --expect-ports)"),
-		"expect-ports":      fs.String("expect-ports", "", "asserted inbound port list, e.g. 22,443 — SECURITY_GROUP_PORTS"),
-		"ssm-param":         fs.String("ssm-param", "", "SSM Parameter Store name — SSM_PARAMETER (with --expect-value)"),
-		"expect-value":      fs.String("expect-value", "", "asserted parameter value — SSM_PARAMETER"),
-		"cognito-pool":      fs.String("cognito-pool", "", "Cognito user pool id — CALLBACK_REGISTERED (probes Google live to check the idpresponse URL is registered)"),
+	configPath := fs.String("config", "", "targets file (default: ./crosswire.yaml if present)")
+	contractSel := fs.String("contract", "", "run only this contract, e.g. acm-dns-validation (comma-separated for several); omit to run all applicable")
+
+	// Addressing flags — override the config file when set.
+	addr := map[string]*string{
+		"domain":           fs.String("domain", "", "cert/record domain (or set in config)"),
+		"alb":              fs.String("alb", "", "ALB name (or config)"),
+		"target-group":     fs.String("target-group", "", "target group name (or config)"),
+		"ec2":              fs.String("ec2", "", "EC2 instance id or Name (or config)"),
+		"instance-profile": fs.String("instance-profile", "", "IAM instance profile name (or config)"),
+		"iam-role":         fs.String("iam-role", "", "IAM role name (or config)"),
+		"github-repo":      fs.String("github-repo", "", "org/repo (or config)"),
+		"github-branch":    fs.String("github-branch", "", "branch (or config)"),
+		"security-group":   fs.String("security-group", "", "security group id or name (or config)"),
+		"ssm-param":        fs.String("ssm-param", "", "SSM parameter name (or config)"),
+		"cf-record":        fs.String("cf-record", "", "Cloudflare CNAME name (or config)"),
+		"cognito-pool":     fs.String("cognito-pool", "", "Cognito user pool id (or config)"),
+	}
+	// Asserted-value flags — call-time only, never read from the config file.
+	assert := map[string]*string{
+		"expect-ports":      fs.String("expect-ports", "", "SECURITY_GROUP_PORTS: asserted inbound port list, e.g. 22,443"),
+		"expect-value":      fs.String("expect-value", "", "SSM_PARAMETER: asserted parameter value"),
+		"cf-expect-target":  fs.String("cf-expect-target", "", "DNS_CNAME: asserted CNAME target"),
+		"cf-expect-proxied": fs.String("cf-expect-proxied", "", "DNS_CNAME: asserted proxy status (true|false)"),
 	}
 	_ = fs.Parse(os.Args[2:])
 
+	// Load the targets file (addressing only).
+	path := *configPath
+	required := path != ""
+	if path == "" {
+		path = defaultConfigPath
+	}
+	cfg, err := loadConfig(path, required)
+	if err != nil {
+		fatal("config: %v", err)
+	}
+
 	target := engine.Target{}
-	for k, v := range flags {
-		if *v != "" {
-			target[k] = *v
+	if cfg != nil {
+		cfg.applyEnv()
+		for k, v := range cfg.target() {
+			target[k] = v
 		}
 	}
+	// Explicit flags override the config; asserted-value flags are flag-only.
+	for k, v := range addr {
+		if *v != "" {
+			target[k] = v2(v)
+		}
+	}
+	for k, v := range assert {
+		if *v != "" {
+			target[k] = v2(v)
+		}
+	}
+
 	if len(target) == 0 {
+		fmt.Fprintln(os.Stderr, "no targets given — supply a crosswire.yaml (or --config) and/or flags")
 		usage()
 		os.Exit(2)
 	}
 
-	rep, err := engine.Verify(target)
+	var rep engine.Report
+	if *contractSel != "" {
+		rep, err = engine.VerifyOnly(target, splitList(*contractSel))
+	} else {
+		rep, err = engine.Verify(target)
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "crosswire: %v\n", err)
-		os.Exit(2)
+		fatal("%v", err)
 	}
 
 	printReport(rep)
 	os.Exit(exitCode(rep.OverallStatus))
+}
+
+func v2(p *string) string { return *p }
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func isVersionArg(s string) bool {
+	return s == "version" || s == "--version" || s == "-v"
 }
 
 func printReport(r engine.Report) {
@@ -85,7 +141,9 @@ func printReport(r engine.Report) {
 		fmt.Println("? Verification unknown")
 	}
 	fmt.Println()
-	fmt.Printf("Domain:  %s\n", r.Domain)
+	if r.Domain != "" {
+		fmt.Printf("Domain:  %s\n", r.Domain)
+	}
 	fmt.Printf("Checked: %s\n", r.CheckedAt.Format("2006-01-02T15:04:05Z07:00"))
 	fmt.Println()
 
@@ -93,13 +151,15 @@ func printReport(r engine.Report) {
 		printContract(c)
 	}
 
-	fmt.Println("Providers:")
-	for _, p := range r.Providers {
-		state := "readable"
-		if !p.Readable {
-			state = "UNREADABLE"
+	if len(r.Providers) > 0 {
+		fmt.Println("Providers:")
+		for _, p := range r.Providers {
+			state := "readable"
+			if !p.Readable {
+				state = "UNREADABLE"
+			}
+			fmt.Printf("  %-11s %-11s %s\n", p.Provider, state, p.Detail)
 		}
-		fmt.Printf("  %-11s %-11s %s\n", p.Provider, state, p.Detail)
 	}
 }
 
@@ -134,6 +194,13 @@ func exitCode(s engine.Status) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: crosswire verify [--domain d] [--alb a] [--target-group tg] [--ec2 i] [--instance-profile p] [--iam-role r] [--github-repo org/repo] [--github-branch b]")
-	fmt.Fprintln(os.Stderr, "  contracts run based on which flags you provide")
+	fmt.Fprintln(os.Stderr, "usage: crosswire verify [--config crosswire.yaml] [--contract <name>] [flags]")
+	fmt.Fprintln(os.Stderr, "       crosswire --version")
+	fmt.Fprintf(os.Stderr, "contracts: %s\n", strings.Join(engine.ContractNames(), ", "))
+	fmt.Fprintln(os.Stderr, "addressing (domain, alb, ids, …) comes from crosswire.yaml; expected values (--expect-ports, --expect-value, --cf-expect-*) are flags")
+}
+
+func fatal(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "crosswire: "+format+"\n", a...)
+	os.Exit(2)
 }

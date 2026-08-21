@@ -70,29 +70,106 @@ and shared across contracts (e.g. one ACM read serves both ACM contracts).
 Nothing in this module writes to any provider. No credential it uses has
 modify permissions.
 
-## Build
+## Install
+
+**Download a prebuilt binary** for your platform (single static binary, no
+runtime deps):
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `crosswire-darwin-arm64` |
+| macOS (Intel) | `crosswire-darwin-amd64` |
+| Linux (x86-64) | `crosswire-linux-amd64` |
+| Windows (x86-64) | `crosswire-windows-amd64.exe` |
+
+Then make it executable and sanity-check it runs:
 
 ```bash
-go mod tidy && go build ./...
-go build -o bin/crosswire     ./cmd/crosswire
-go build -o bin/crosswire-mcp ./cmd/crosswire-mcp
+chmod +x crosswire-darwin-arm64
+./crosswire-darwin-arm64 --version      # -> crosswire v0.1.0
+```
+
+**Or build from source** (Go 1.25+):
+
+```bash
+go build -o crosswire ./cmd/crosswire
+./crosswire --version
+# all four platform binaries at once (output in dist/):
+scripts/build-release.sh v0.1.0
 ```
 
 ## Run
 
-```bash
-export CLOUDFLARE_API_TOKEN=...        # read-only: zone:read + dns:read
-export AWS_PROFILE=your-profile        # or use your default ~/.aws
-export AWS_REGION=us-east-1            # region the cert lives in (default us-east-1)
-# optional: pin the zone instead of auto-resolving it
-# export CROSSWIRE_CF_ZONE=example.com
+Provide credentials in the environment (read-only), then point the CLI at a
+targets file:
 
+```bash
+export CLOUDFLARE_API_TOKEN=...        # read-only: zone:read + dns:read (for the DNS contracts)
+# AWS comes from your default ~/.aws chain; profile/region can live in the config below
+```
+
+**Config-driven (recommended).** Copy `crosswire.example.yaml` to
+`crosswire.yaml`, fill in your addressing once, then run a contract by name —
+no per-invocation flags for domains/IDs/zones:
+
+```bash
+crosswire verify --contract acm-dns-validation   # reads domain/zone from crosswire.yaml
+crosswire verify --contract callback-registered  # reads cognito.pool_id
+crosswire verify                                 # run every contract the config addresses
+crosswire verify --config path/to/other.yaml --contract alb-routes-to-tg
+```
+
+`crosswire.yaml` holds **addressing only** — domains, IDs, zones, profiles (see
+[Targets file](#targets-file-crosswireyaml)). It's auto-discovered at
+`./crosswire.yaml` or set with `--config`.
+
+**Flags still work** and override the config (handy for one-offs):
+
+```bash
 crosswire verify --domain example.com
+crosswire verify --contract sni-attachment --domain example.com --alb my-alb
 ```
 
 Exit codes compose with CI: `0` PASS, `1` FAIL, `2` UNKNOWN (nothing failed but
 something couldn't be verified — an unreadable provider is never coerced to a
 pass). `1` vs `2` lets a pipeline tell a real break from a blind spot.
+
+### Targets file (`crosswire.yaml`)
+
+```yaml
+aws:
+  profile: default
+  region: us-east-1
+domain: example.com
+cloudflare:
+  zone: example.com
+cognito:
+  pool_id: us-east-1_xxxxx
+github:
+  repo: your-org/your-repo
+  branch: main
+alb: my-alb
+target_group: my-tg
+ec2: i-0123456789abcdef0
+instance_profile: my-profile
+iam_role: my-oidc-role
+security_group: sg-0123
+ssm_param: /app/config/key
+cf_record: app.example.com
+```
+
+**Boundary — targets only, never intent.** This file holds *what exists and
+where*. It has no place for **expected values**: `SECURITY_GROUP_PORTS`'s port
+list, `SSM_PARAMETER`'s value, and `DNS_CNAME`'s target/proxy are supplied as
+flags at call time (`--expect-ports`, `--expect-value`, `--cf-expect-target`,
+`--cf-expect-proxied`) and are structurally absent from the config schema — so
+this file can't drift into a maintained desired-state / config-management
+surface. A contract that needs an expected value you didn't pass returns UNKNOWN,
+never a silent pass:
+
+```bash
+crosswire verify --contract security-group-ports --security-group sg-0123 --expect-ports 22,443
+```
 
 Example failing output:
 

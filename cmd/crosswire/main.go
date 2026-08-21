@@ -32,6 +32,15 @@ func main() {
 		fmt.Printf("crosswire %s\n", version)
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "setup" {
+		sf := flag.NewFlagSet("setup", flag.ExitOnError)
+		out := sf.String("config", defaultConfigPath, "targets file to write")
+		_ = sf.Parse(os.Args[2:])
+		if err := runSetup(*out); err != nil {
+			fatal("setup: %v", err)
+		}
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "verify" {
 		usage()
 		os.Exit(2)
@@ -195,6 +204,7 @@ func exitCode(s engine.Status) int {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: crosswire verify [--config crosswire.yaml] [--contract <name>] [flags]")
+	fmt.Fprintln(os.Stderr, "       crosswire setup [--config crosswire.yaml]   # interactive AWS picker -> crosswire.yaml")
 	fmt.Fprintln(os.Stderr, "       crosswire --version")
 	fmt.Fprintf(os.Stderr, "contracts: %s\n", strings.Join(engine.ContractNames(), ", "))
 	fmt.Fprintln(os.Stderr, "addressing (domain, alb, ids, …) comes from crosswire.yaml; expected values (--expect-ports, --expect-value, --cf-expect-*) are flags")

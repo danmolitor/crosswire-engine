@@ -108,9 +108,23 @@ export CLOUDFLARE_API_TOKEN=...        # read-only: zone:read + dns:read (for th
 # AWS comes from your default ~/.aws chain; profile/region can live in the config below
 ```
 
-**Config-driven (recommended).** Copy `crosswire.example.yaml` to
-`crosswire.yaml`, fill in your addressing once, then run a contract by name —
-no per-invocation flags for domains/IDs/zones:
+**Set it up interactively.** `crosswire setup` lists your AWS resources and lets
+you pick — no hand-copying IDs:
+
+```bash
+crosswire setup            # writes/updates ./crosswire.yaml
+```
+
+It uses the AWS profile/region from `crosswire.yaml` (or prompts), then for each
+of EC2 instances, load balancers, target groups, ACM certificates, and security
+groups prints a short numbered list to pick from (or skip). It only *reads*
+(the same Describe/List calls the contracts already use — no new permissions),
+confirms before writing, makes no relationship guesses (you pick each resource
+yourself), and preserves any Cloudflare/Cognito/GitHub sections it doesn't touch.
+
+**Config-driven (recommended).** Or copy `crosswire.example.yaml` to
+`crosswire.yaml` by hand, fill in your addressing once, then run a contract by
+name — no per-invocation flags for domains/IDs/zones:
 
 ```bash
 crosswire verify --contract acm-dns-validation   # reads domain/zone from crosswire.yaml

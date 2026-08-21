@@ -19,32 +19,32 @@ const defaultConfigPath = "crosswire.yaml"
 // surface.
 type fileConfig struct {
 	AWS struct {
-		Profile string `yaml:"profile"`
-		Region  string `yaml:"region"`
-	} `yaml:"aws"`
-	Domain     string `yaml:"domain"`
+		Profile string `yaml:"profile,omitempty"`
+		Region  string `yaml:"region,omitempty"`
+	} `yaml:"aws,omitempty"`
+	Domain     string `yaml:"domain,omitempty"`
 	Cloudflare struct {
-		Zone string `yaml:"zone"`
-	} `yaml:"cloudflare"`
+		Zone string `yaml:"zone,omitempty"`
+	} `yaml:"cloudflare,omitempty"`
 	Cognito struct {
-		PoolID       string `yaml:"pool_id"`
-		DomainPrefix string `yaml:"domain_prefix"` // informational; the contract discovers the live domain
-	} `yaml:"cognito"`
+		PoolID       string `yaml:"pool_id,omitempty"`
+		DomainPrefix string `yaml:"domain_prefix,omitempty"` // informational; the contract discovers the live domain
+	} `yaml:"cognito,omitempty"`
 	GitHub struct {
-		Repo   string `yaml:"repo"`
-		Branch string `yaml:"branch"`
-	} `yaml:"github"`
+		Repo   string `yaml:"repo,omitempty"`
+		Branch string `yaml:"branch,omitempty"`
+	} `yaml:"github,omitempty"`
 
 	// Resource identifiers for the remaining contracts (names/IDs of things
 	// that exist — not asserted values).
-	ALB             string `yaml:"alb"`
-	TargetGroup     string `yaml:"target_group"`
-	EC2             string `yaml:"ec2"`
-	InstanceProfile string `yaml:"instance_profile"`
-	IAMRole         string `yaml:"iam_role"`
-	SecurityGroup   string `yaml:"security_group"`
-	SSMParam        string `yaml:"ssm_param"`
-	CFRecord        string `yaml:"cf_record"`
+	ALB             string `yaml:"alb,omitempty"`
+	TargetGroup     string `yaml:"target_group,omitempty"`
+	EC2             string `yaml:"ec2,omitempty"`
+	InstanceProfile string `yaml:"instance_profile,omitempty"`
+	IAMRole         string `yaml:"iam_role,omitempty"`
+	SecurityGroup   string `yaml:"security_group,omitempty"`
+	SSMParam        string `yaml:"ssm_param,omitempty"`
+	CFRecord        string `yaml:"cf_record,omitempty"`
 }
 
 // loadConfig reads a targets file. If required is false and the file is absent,

@@ -46,6 +46,11 @@ type cfDNSRecord struct {
 	Content string `json:"content"`
 	Proxied bool   `json:"proxied"`
 	Type    string `json:"type"`
+	Data    struct {
+		Flags int    `json:"flags"`
+		Tag   string `json:"tag"`
+		Value string `json:"value"`
+	} `json:"data"`
 }
 
 type cfDNSResponse struct {
@@ -85,6 +90,96 @@ func ReadCloudflare(ctx context.Context, token, zone, recordName string) (CFStat
 	st.Proxied = rec.Proxied
 	st.Content = strings.TrimSuffix(rec.Content, ".")
 	return st, nil
+}
+
+// ReadCloudflareCAA walks from domain up to the Cloudflare zone apex (per RFC
+// 8659) and returns the CAA records at the closest ancestor label that defines
+// any CAA record. Returns (label, nil, nil) if no CAA records exist at any
+// label up to zone. Read-only: zone:read + dns:read.
+func ReadCloudflareCAA(ctx context.Context, token, zone, domain string) (string, []CAARecord, error) {
+	zoneID, err := cfZoneID(ctx, token, zone)
+	if err != nil {
+		return "", nil, err
+	}
+	if zoneID == "" {
+		return "", nil, fmt.Errorf("zone %q not visible to this Cloudflare token (needs zone:read)", zone)
+	}
+
+	labels := caaWalkLabels(domain, zone)
+	for _, label := range labels {
+		recs, err := cfCAARecords(ctx, token, zoneID, label)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(recs) > 0 {
+			return label, recs, nil
+		}
+	}
+	return "", nil, nil
+}
+
+// caaWalkLabels returns the ordered labels from domain up to zone inclusive
+// (stripping any leading "*." wildcard label).
+func caaWalkLabels(domain, zone string) []string {
+	d := strings.TrimPrefix(normalizeDomain(domain), "*.")
+	z := normalizeDomain(zone)
+	if d == "" {
+		return nil
+	}
+	var out []string
+	cur := d
+	for cur != "" {
+		out = append(out, cur)
+		if z != "" && cur == z {
+			break
+		}
+		idx := strings.IndexByte(cur, '.')
+		if idx < 0 {
+			break
+		}
+		cur = cur[idx+1:]
+		if z != "" && !strings.HasSuffix(cur, z) {
+			break
+		}
+	}
+	return out
+}
+
+func cfCAARecords(ctx context.Context, token, zoneID, name string) ([]CAARecord, error) {
+	u := fmt.Sprintf("%s/zones/%s/dns_records?type=CAA&name=%s", cfAPIBase, url.PathEscape(zoneID), url.QueryEscape(name))
+	var res cfDNSResponse
+	if err := cfGet(ctx, token, u, &res); err != nil {
+		return nil, err
+	}
+	if !res.Success {
+		return nil, cfErr(res.Errors)
+	}
+	want := normalizeDomain(name)
+	var out []CAARecord
+	for _, r := range res.Result {
+		if normalizeDomain(r.Name) != want {
+			continue
+		}
+		if r.Data.Tag != "" {
+			out = append(out, CAARecord{Tag: strings.ToLower(r.Data.Tag), Value: r.Data.Value})
+			continue
+		}
+		if parsed, ok := parseCAAContent(r.Content); ok {
+			out = append(out, parsed)
+		}
+	}
+	return out, nil
+}
+
+// parseCAAContent parses fallback CAA content strings like `0 issue "amazon.com"`.
+func parseCAAContent(content string) (CAARecord, bool) {
+	fields := strings.Fields(content)
+	if len(fields) < 3 {
+		return CAARecord{}, false
+	}
+	tag := strings.ToLower(fields[1])
+	val := strings.Trim(strings.Join(fields[2:], " "), `"`)
+	return CAARecord{Tag: tag, Value: val}, true
 }
 
 // ResolveZone picks the Cloudflare zone that a record name lives under, by

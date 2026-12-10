@@ -90,9 +90,10 @@ type EC2Target struct {
 }
 
 type IAMRoleTarget struct {
-	Name         string `yaml:"name"`
-	GitHubRepo   string `yaml:"github_repo,omitempty"`
-	GitHubBranch string `yaml:"github_branch,omitempty"`
+	Name           string `yaml:"name"`
+	GitHubRepo     string `yaml:"github_repo,omitempty"`
+	GitHubBranch   string `yaml:"github_branch,omitempty"`
+	GitHubWorkflow string `yaml:"github_workflow,omitempty"` // optional path to .github/workflows/*.yml
 }
 
 type SGTarget struct {
@@ -123,10 +124,11 @@ type Overrides struct {
 	Domain        string
 	ALB           string
 	EC2           string
-	IAMRole       string
-	GitHubRepo    string
-	GitHubBranch  string
-	SecurityGroup string
+	IAMRole        string
+	GitHubRepo     string
+	GitHubBranch   string
+	GitHubWorkflow string
+	SecurityGroup  string
 	SSMParam      string
 	CFRecord      string
 	CognitoPool   string
@@ -381,12 +383,16 @@ func (f *File) BuildRuns(envFilter []string, ov Overrides, explicitContracts boo
 			}
 			repo := firstNonEmpty(ov.GitHubRepo, r.GitHubRepo, envGHRepo)
 			branch := firstNonEmpty(ov.GitHubBranch, r.GitHubBranch, envGHBranch)
+			workflow := firstNonEmpty(ov.GitHubWorkflow, r.GitHubWorkflow)
 			t := engine.Target{"iam-role": r.Name}
 			if repo != "" {
 				t["github-repo"] = repo
 			}
 			if branch != "" {
 				t["github-branch"] = branch
+			}
+			if workflow != "" {
+				t["github-workflow"] = workflow
 			}
 			runs = append(runs, engine.TargetRun{
 				Env:    envName,
@@ -501,6 +507,7 @@ func directRun(env string, ov Overrides, rc engine.RunConfig) engine.TargetRun {
 	put("iam-role", ov.IAMRole)
 	put("github-repo", ov.GitHubRepo)
 	put("github-branch", ov.GitHubBranch)
+	put("github-workflow", ov.GitHubWorkflow)
 	put("security-group", ov.SecurityGroup)
 	put("ssm-param", ov.SSMParam)
 	put("cf-record", ov.CFRecord)

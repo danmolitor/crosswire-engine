@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -119,6 +120,7 @@ func runVerifyCLI(args []string) {
 	iamRole := fs.String("iam-role", "", "IAM role name (or config)")
 	ghRepo := fs.String("github-repo", "", "org/repo (or config)")
 	ghBranch := fs.String("github-branch", "", "branch (or config)")
+	ghWorkflow := fs.String("github-workflow", "", "optional path to .github/workflows/*.yml for two-sided OIDC verification")
 	sgRef := fs.String("security-group", "", "security group id or name (or config)")
 	ssmParam := fs.String("ssm-param", "", "SSM parameter name (or config)")
 	cfRecord := fs.String("cf-record", "", "Cloudflare CNAME name (or config)")
@@ -154,6 +156,7 @@ func runVerifyCLI(args []string) {
 		IAMRole:         *iamRole,
 		GitHubRepo:      *ghRepo,
 		GitHubBranch:    *ghBranch,
+		GitHubWorkflow:  *ghWorkflow,
 		SecurityGroup:   *sgRef,
 		SSMParam:        *ssmParam,
 		CFRecord:        *cfRecord,
@@ -204,68 +207,72 @@ func splitList(s string) []string {
 }
 
 func printReport(r engine.Report) {
+	printReportTo(os.Stdout, r)
+}
+
+func printReportTo(w io.Writer, r engine.Report) {
 	switch r.OverallStatus {
 	case engine.StatusPass:
-		fmt.Println("✓ Verification passed")
+		fmt.Fprintln(w, "✓ Verification passed")
 	case engine.StatusFail:
-		fmt.Println("✗ Verification failed")
+		fmt.Fprintln(w, "✗ Verification failed")
 	default:
-		fmt.Println("? Verification unknown")
+		fmt.Fprintln(w, "? Verification unknown")
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 	if r.Domain != "" {
-		fmt.Printf("Domain:       %s\n", r.Domain)
+		fmt.Fprintf(w, "Domain:       %s\n", r.Domain)
 	}
 	if len(r.Environments) > 0 {
-		fmt.Printf("Environments: %s\n", strings.Join(r.Environments, ", "))
+		fmt.Fprintf(w, "Environments: %s\n", strings.Join(r.Environments, ", "))
 	}
-	fmt.Printf("Checked:      %s\n", r.CheckedAt.Format("2006-01-02T15:04:05Z07:00"))
-	fmt.Println()
+	fmt.Fprintf(w, "Checked:      %s\n", r.CheckedAt.Format("2006-01-02T15:04:05Z07:00"))
+	fmt.Fprintln(w)
 
 	lastEnv := "\x00"
 	for _, c := range r.Results {
 		if len(r.Environments) > 0 && c.Env != lastEnv {
 			if c.Env != "" {
-				fmt.Printf("── %s ──\n", c.Env)
+				fmt.Fprintf(w, "── %s ──\n", c.Env)
 			}
 			lastEnv = c.Env
 		}
-		printContract(c)
+		printContractTo(w, c)
 	}
 
 	if len(r.Providers) > 0 {
-		fmt.Println("Providers:")
+		fmt.Fprintln(w, "Providers:")
 		for _, p := range r.Providers {
 			state := "readable"
 			if !p.Readable {
 				state = "UNREADABLE"
 			}
-			fmt.Printf("  %-11s %-11s %s\n", p.Provider, state, p.Detail)
+			fmt.Fprintf(w, "  %-11s %-11s %s\n", p.Provider, state, p.Detail)
 		}
 	}
 }
 
-func printContract(c engine.ContractResult) {
+func printContractTo(w io.Writer, c engine.ContractResult) {
 	tag := ""
 	if c.ObservationMethod == engine.ObservationProbe {
 		tag = " [probe]"
 	}
 	switch c.Status {
 	case engine.StatusFail:
-		fmt.Printf("Contract: %s%s — FAIL (%s)\n", c.Contract, tag, c.FailureMode)
-		fmt.Printf("Expected: %s\n", c.Expected)
-		fmt.Printf("Observed: %s\n", c.Observed)
+		fmt.Fprintf(w, "Contract: %s%s — FAIL (%s)\n", c.Contract, tag, c.FailureMode)
+		fmt.Fprintf(w, "Expected: %s\n", c.Expected)
+		fmt.Fprintf(w, "Observed: %s\n", c.Observed)
 	case engine.StatusUnknown:
-		fmt.Printf("Contract: %s%s — UNKNOWN\n", c.Contract, tag)
-		fmt.Printf("Reason:   %s\n", c.Reason)
+		fmt.Fprintf(w, "Contract: %s%s — UNKNOWN\n", c.Contract, tag)
+		fmt.Fprintf(w, "Reason:   %s\n", c.Reason)
 	default:
-		fmt.Printf("Contract: %s%s — PASS\n", c.Contract, tag)
-		fmt.Printf("Observed: %s\n", c.Observed)
+		fmt.Fprintf(w, "Contract: %s%s — PASS\n", c.Contract, tag)
+		fmt.Fprintf(w, "Observed: %s\n", c.Observed)
 	}
 	if s := c.Context["acm_status"]; s != "" {
-		fmt.Printf("AWS ACM status: %s\n", s)
+		fmt.Fprintf(w, "AWS ACM status: %s\n", s)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 }
 
 func exitCode(s engine.Status) int {

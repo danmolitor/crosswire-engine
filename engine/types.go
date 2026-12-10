@@ -37,9 +37,10 @@ const (
 	FailureNone FailureMode = ""
 
 	// ACM_DNS_VALIDATION modes.
-	FailureMissing  FailureMode = "missing"  // validation record absent from DNS
-	FailureProxied  FailureMode = "proxied"  // record exists but is orange-clouded
-	FailureMismatch FailureMode = "mismatch" // record exists, unproxied, wrong value
+	FailureMissing    FailureMode = "missing"     // validation record absent from DNS
+	FailureProxied    FailureMode = "proxied"     // record exists but is orange-clouded
+	FailureMismatch   FailureMode = "mismatch"    // record exists, unproxied, wrong value
+	FailureCAABlocked FailureMode = "caa-blocked" // CAA record restricts issuance and excludes Amazon CAs
 
 	// ACM_SNI_ATTACHMENT modes.
 	FailureListenerMissing FailureMode = "listener-missing"   // ALB has no HTTPS listener
@@ -55,9 +56,12 @@ const (
 	FailureWrongTargetGrp  FailureMode = "wrong-target-group" // rules forward elsewhere
 
 	// GITHUB_OIDC_ASSUMES_ROLE modes.
-	FailureProviderNotConfigured FailureMode = "provider-not-configured"   // no GitHub OIDC trust at all
-	FailureTrustMissingRepo      FailureMode = "trust-policy-missing-repo" // OIDC present, repo not covered
-	FailureWrongBranchScope      FailureMode = "wrong-branch-scope"        // repo covered, branch not
+	FailureProviderNotConfigured FailureMode = "provider-not-configured"     // no GitHub OIDC trust at all
+	FailureTrustMissingRepo      FailureMode = "trust-policy-missing-repo"   // OIDC present, repo not covered
+	FailureWrongBranchScope      FailureMode = "wrong-branch-scope"          // repo covered, branch not
+	FailureWrongSubjectScope     FailureMode = "wrong-subject-scope"         // workflow emits environment/PR sub claim not covered by trust policy
+	FailureMissingIDTokenPerm    FailureMode = "missing-id-token-permission" // workflow lacks permissions.id-token: write
+	FailureWorkflowRoleMismatch  FailureMode = "workflow-role-mismatch"      // workflow role-to-assume points to a different IAM role
 
 	// DNS_CNAME modes (missing is shared with ACM_DNS_VALIDATION).
 	FailureWrongTarget   FailureMode = "wrong-target"   // record points elsewhere
@@ -92,8 +96,14 @@ type AWSState struct {
 	ValidationValue string `json:"validation_value"`
 }
 
+// CAARecord is one parsed DNS CAA record (RFC 8659).
+type CAARecord struct {
+	Tag   string `json:"tag"`   // "issue", "issuewild", "iodef"
+	Value string `json:"value"` // e.g. "amazon.com", "letsencrypt.org", ";"
+}
+
 // CFState is what the Cloudflare reader observes about a single DNS record in a
-// zone. It is read-only.
+// zone (and optionally the effective CAA policy governing the domain). Read-only.
 type CFState struct {
 	Zone       string `json:"zone"`
 	RecordName string `json:"record_name"`
@@ -103,6 +113,12 @@ type CFState struct {
 	Proxied bool `json:"proxied"`
 	// Content is what the record currently points to.
 	Content string `json:"content"`
+	// CAAChecked is true when CAA records were queried for the domain.
+	CAAChecked bool `json:"caa_checked,omitempty"`
+	// CAALabel is the closest ancestor label where CAA records were found.
+	CAALabel string `json:"caa_label,omitempty"`
+	// CAARecords holds the CAA records at CAALabel (empty if none exist up to zone apex).
+	CAARecords []CAARecord `json:"caa_records,omitempty"`
 }
 
 // Result is one contract's verdict over already-read, valid provider state.

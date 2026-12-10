@@ -1,0 +1,53 @@
+# Real-World Failures Motivating Crosswire Contracts
+
+Every relational contract in Crosswire should trace back to a real failure where
+independently managed systems appeared healthy on their own while the
+relationship between them was broken. This log keeps contract expansion grounded
+in real engineering incidents rather than speculative checks.
+
+---
+
+## Implemented & Active Contracts
+
+### 1. ACM ↔ Cloudflare DNS Validation, Renewal & CAA (`ACM_DNS_VALIDATION`)
+* **DNS cleanup breaks silent auto-renewal** — [Perun Engineering: Five AWS Certificate Manager failure patterns](https://perun.au/insights/aws-certificate-manager-production)
+  * Engineers remove ACM validation CNAMEs during DNS cleanup without realizing ACM relies on those records for automatic renewal. The cert stays `ISSUED` until renewal silently fails months later.
+  * **Detected by:** `ACM_DNS_VALIDATION` (`missing` / `proxied` / `mismatch` evaluated on `ISSUED` certs as well as `PENDING_VALIDATION`, with `impact: renewal-at-risk`).
+* **Production API outage from unnoticed renewal failure** — [IPinfo: Post-Mortem — September 17th API Outage](https://ipinfo.io/blog/post-mortem-september-17th-api-outage)
+  * A DNS challenge renewal failure went unnoticed across 45 days of retry attempts before expiring and taking down the production API for ~2.5 hours.
+  * **Detected by:** `ACM_DNS_VALIDATION` run continuously (e.g. daily scheduled GitHub Action).
+* **Hidden CAA restriction blocking ACM** — [r/aws discussion: ACM + Cloudflare hidden CAA issue](https://www.reddit.com/r/aws/comments/1jwitlq)
+  * Validation CNAME was exact and unproxied, yet ACM stayed stuck because a CAA record on the domain/apex excluded Amazon CAs.
+  * **Detected by:** `ACM_DNS_VALIDATION` (`caa-blocked` — walks RFC 8659 labels up to zone apex checking `issue` / `issuewild` against `amazon.com`, `amazonaws.com`, `amazontrust.com`, `awstrust.com`).
+* **Orange-cloud proxying hides ACM validation token** — `terravue` production scar tissue
+  * Cloudflare proxies the CNAME and answers with edge IPs instead of the ACM token; both consoles look healthy.
+  * **Detected by:** `ACM_DNS_VALIDATION` (`proxied`).
+
+### 2. GitHub Actions Workflow ↔ AWS IAM OIDC Trust (`GITHUB_OIDC_ASSUMES_ROLE`)
+* **Subject (`sub`) claim mismatch between workflow and trust policy** — [Troubleshooting GitHub Actions to AWS OIDC Authentication](https://dev.to/stoicdavi/troubleshooting-github-actions-to-aws-oidc-authentication-1a7n) · [GitHub Actions OIDC AccessDenied May Be a Trust-Policy Problem](https://dev.to/psbrau-tech/github-actions-oidc-accessdenied-may-be-a-trust-policy-problem-not-a-permission-policy-problem-55fc)
+  * IAM provider, role, and workflow all appear valid in isolation, but GitHub emits a `sub` claim (especially `repo:<org/repo>:environment:<env>` when a job declares `environment:`, replacing the branch ref!) that AWS's trust policy rejects with a confusing `AccessDenied`.
+  * **Detected by:** `GITHUB_OIDC_ASSUMES_ROLE` with `github-workflow` (`missing-id-token-permission`, `workflow-role-mismatch`, `provider-not-configured`, `trust-policy-missing-repo`, `wrong-branch-scope`, `wrong-subject-scope`).
+
+### 3. AWS Cognito ↔ Google OAuth Redirect Registration (`CALLBACK_REGISTERED`)
+* **Silent `redirect_uri_mismatch` on hosted login** — `terravue` production scar tissue
+  * Cognito's Google IdP configuration looks green, Google's OAuth client exists, and Google provides no read API for registered redirect URIs — login fails only when a real user clicks "Sign in with Google."
+  * **Detected by:** `CALLBACK_REGISTERED` (`not-registered`, verified via live unauthenticated authorize-endpoint probe).
+
+### 4. AWS ACM ↔ ALB Listener Attachment (`ACM_SNI_ATTACHMENT`) & ALB ↔ Target Group (`ALB_ROUTES_TO_TG`)
+* **Issued certificate not serving / listener routing elsewhere** — `terravue` production scar tissue
+  * A cert is `ISSUED` in ACM while the ALB's HTTPS listener serves a different cert (or no HTTPS listener exists); or an ALB's listener rules forward to a different target group than expected.
+  * **Detected by:** `ACM_SNI_ATTACHMENT` (`listener-missing`, `not-attached`, `wrong-cert-serving`) and `ALB_ROUTES_TO_TG` (`no-rule-match`, `wrong-target-group`).
+
+---
+
+## Planned High-Signal Contracts (Phase 3 Queue)
+
+| Incident / Source | Broken Seam | Planned Contract |
+|---|---|---|
+| `terravue` scar tissue / EC2 restart IP churn | AWS EC2 public IP ↔ MongoDB Atlas IP allowlist | `EC2_ATLAS_ALLOWLIST` |
+| [Stripe: Webhooks — Connection to remote host denied](https://support.stripe.com/questions/webhooks-how-to-investigate-and-fix-connection-to-remote-host-denied) | Stripe registered webhook destinations ↔ live DNS / TLS / public reachability (before Stripe disables the endpoint) | `STRIPE_WEBHOOK_REACHABILITY` |
+| [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem) | DNS delegation / authoritative nameservers & email auth (SPF/DKIM/DMARC) | `RESEND_DNS_VERIFICATION`, `DNS_DELEGATION_HEALTH` |
+| [Slack: The Case of the Recursive Resolvers](https://slack.engineering/what-happened-during-slacks-dnssec-rollout/) | Registrar DS records ↔ authoritative DNSKEY / DNSSEC chain | `DNSSEC_CHAIN_CONSISTENCY` |
+| [Shopify: That Old Certificate Expired and Started an Outage](https://shopify.engineering/that-old-certificate-expired-and-started-an-outage-this-is-what-happened-next) | Live TLS certificate presentation, chain validity, expiry & SAN match | `TLS_LIVE_PRESENTATION` |
+| `terravue` scar tissue / modern SaaS custom domains | Cloudflare DNS ↔ ALB / Vercel / Railway origin | `CLOUDFLARE_ALB_ORIGIN`, `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS` |
+| `terravue` scar tissue / VPC ingress mismatches | ALB security group ↔ target EC2 security group on target group port | `ALB_EC2_SG_ACCESS` |

@@ -26,19 +26,24 @@ func (assumesRoleContract) Meta() ContractMeta {
 		ObservationMethod: ObservationAPI,
 		Providers:         []string{"aws"},
 		RequiredKeys:      []string{"iam-role", "github-repo"},
-		OptionalKeys:      []string{"github-branch", "aws-profile"},
-		Summary:           "IAM role trust policy allows the named GitHub repository (and optional branch) via GitHub OIDC",
+		OptionalKeys:      []string{"github-branch", "github-workflow", "aws-profile"},
+		Summary:           "IAM role trust policy allows the named GitHub repository/branch (and, when github-workflow is set, the workflow's id-token permission, role-to-assume, and exact emitted OIDC sub claims)",
 		Permissions:       []string{"aws:iam:GetRole"},
-		OutOfScope:        "Does not inspect GitHub Actions workflow YAML files, OIDC provider thumbprints, or the role's permission policies.",
+		OutOfScope:        "Does not verify GitHub OIDC provider thumbprints, secret-templated role ARNs, or the IAM role's attached permission policies.",
 	}
 }
 
 func (assumesRoleContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	roleName := t.Get("iam-role")
-	repo, branch := t.Get("github-repo"), t.Get("github-branch")
+	repo, branch, wfPath := t.Get("github-repo"), t.Get("github-branch"), t.Get("github-workflow")
 
 	role, err := readRole(ctx, p, t, roleName)
-	return judgeAssumesRole(roleName, repo, branch, role, err)
+	if wfPath == "" {
+		return judgeAssumesRole(roleName, repo, branch, role, err)
+	}
+
+	wf, wfErr := ReadGitHubWorkflow(wfPath, repo)
+	return judgeAssumesRoleWithWorkflow(roleName, repo, branch, role, err, wf, wfErr)
 }
 
 func judgeAssumesRole(roleName, repo, branch string, role RoleState, err error) ContractResult {
@@ -61,6 +66,119 @@ func judgeAssumesRole(roleName, repo, branch string, role RoleState, err error) 
 	cr.Observed = res.Observed
 	cr.Context = map[string]string{"role_arn": role.ARN, "github_oidc": fmt.Sprintf("%v", role.GitHubOIDC)}
 	return cr
+}
+
+func judgeAssumesRoleWithWorkflow(roleName, repo, branch string, role RoleState, roleErr error, wf WorkflowOIDCState, wfErr error) ContractResult {
+	cr := ContractResult{Contract: ContractAssumesRole}
+	switch {
+	case wfErr != nil:
+		cr.Status = StatusUnknown
+		cr.Reason = "could not read GitHub workflow: " + wfErr.Error()
+		return cr
+	case !wf.Found:
+		cr.Status = StatusUnknown
+		cr.Reason = fmt.Sprintf("GitHub workflow file %q not found", wf.Path)
+		return cr
+	case roleErr != nil:
+		cr.Status = StatusUnknown
+		cr.Reason = "could not read IAM role: " + roleErr.Error()
+		return cr
+	case !role.Found:
+		cr.Status = StatusUnknown
+		cr.Reason = fmt.Sprintf("IAM role %q not found", roleName)
+		return cr
+	}
+
+	res := AssumesRoleWithWorkflowContract(role, repo, branch, wf)
+	cr.Status = res.Status
+	cr.FailureMode = res.FailureMode
+	cr.Expected = res.Expected
+	cr.Observed = res.Observed
+	cr.Context = map[string]string{
+		"role_arn":    role.ARN,
+		"github_oidc": fmt.Sprintf("%v", role.GitHubOIDC),
+		"workflow":    wf.Path,
+	}
+	return cr
+}
+
+// AssumesRoleWithWorkflowContract evaluates both sides: the local GitHub
+// Actions workflow YAML (id-token: write permission, literal role-to-assume,
+// and exact emitted OIDC sub claims including job environments and PR triggers)
+// against the live AWS IAM role trust policy.
+func AssumesRoleWithWorkflowContract(role RoleState, repo, branch string, wf WorkflowOIDCState) Result {
+	// 1. Workflow must grant id-token: write so GitHub actually issues an OIDC JWT.
+	if !wf.IDTokenWrite {
+		return Result{
+			Status:      StatusFail,
+			FailureMode: FailureMissingIDTokenPerm,
+			Expected:    fmt.Sprintf("workflow %s grants permissions.id-token: write for AWS OIDC", wf.Path),
+			Observed:    fmt.Sprintf("workflow %s is missing permissions.id-token: write", wf.Path),
+		}
+	}
+
+	// 2. If the workflow hardcodes literal role-to-assume ARN(s), confirm it
+	// matches the IAM role being verified.
+	if len(wf.RoleNames) > 0 && role.Name != "" {
+		matched := false
+		for _, rn := range wf.RoleNames {
+			if rn == role.Name {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return Result{
+				Status:      StatusFail,
+				FailureMode: FailureWorkflowRoleMismatch,
+				Expected:    fmt.Sprintf("workflow %s assumes IAM role %s", wf.Path, role.Name),
+				Observed:    fmt.Sprintf("workflow %s assumes %s (not %s)", wf.Path, strings.Join(wf.RoleNames, ", "), role.Name),
+			}
+		}
+	}
+
+	// 3. Check the base IAM role trust policy (OIDC provider + repo coverage).
+	base := AssumesRoleContract(role, repo, branch)
+	if base.Status == StatusFail {
+		return base
+	}
+
+	// 4. Verify every exact OIDC sub claim the workflow emits (e.g. environment
+	// or pull_request claims, which replace branch refs in GitHub's JWT).
+	var unmatched []string
+	for _, claim := range wf.ExpectedSubs {
+		covered := false
+		for _, sub := range role.GitHubSubs {
+			if globMatch(sub, claim) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			unmatched = append(unmatched, claim)
+		}
+	}
+	if len(unmatched) > 0 {
+		mode := FailureWrongSubjectScope
+		if len(wf.Environments) == 0 && !wf.HasPullReq {
+			mode = FailureWrongBranchScope
+		}
+		return Result{
+			Status:      StatusFail,
+			FailureMode: mode,
+			Expected:    fmt.Sprintf("IAM role %s trust policy covers workflow %s OIDC sub claim(s): %s", role.Name, wf.Path, strings.Join(wf.ExpectedSubs, ", ")),
+			Observed:    fmt.Sprintf("workflow emits sub claim(s) [%s] rejected by trust policy (allowed: %s)", strings.Join(unmatched, ", "), orDash(strings.Join(role.GitHubSubs, ", "))),
+		}
+	}
+
+	if len(wf.ExpectedSubs) > 0 {
+		return Result{
+			Status:   StatusPass,
+			Expected: fmt.Sprintf("workflow %s (id-token: write) and IAM role %s agree on OIDC sub claims", wf.Path, role.Name),
+			Observed: fmt.Sprintf("workflow id-token: write enabled; trust policy covers all emitted sub claims (%s)", strings.Join(wf.ExpectedSubs, ", ")),
+		}
+	}
+	return base
 }
 
 // AssumesRoleContract is the pure comparison: does the role's trust policy allow

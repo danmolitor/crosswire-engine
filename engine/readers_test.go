@@ -224,3 +224,58 @@ func TestParseGitHubTrust_IgnoresDeny(t *testing.T) {
 		t.Errorf("Deny statement must not grant GitHub OIDC trust, got oidc=%v subs=%v", oidc, subs)
 	}
 }
+
+func TestCAAWalkLabelsAndCloudflareRead(t *testing.T) {
+	got := caaWalkLabels("*.api.staging.example.com.", "example.com")
+	want := []string{"api.staging.example.com", "staging.example.com", "example.com"}
+	if len(got) != len(want) {
+		t.Fatalf("caaWalkLabels = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("label[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// Verify ReadCloudflareCAA walks up from subdomain to zone apex and stops
+	// at the closest label with CAA records.
+	oldClient := cfHTTPClient
+	cfHTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var buf bytes.Buffer
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/zones"):
+				_ = json.NewEncoder(&buf).Encode(cfZonesResponse{
+					Success: true,
+					Result:  []cfZone{{ID: "z1", Name: "example.com"}},
+				})
+			case strings.Contains(r.URL.Path, "/dns_records") && r.URL.Query().Get("type") == "CAA":
+				name := r.URL.Query().Get("name")
+				resp := cfDNSResponse{Success: true}
+				if name == "example.com" {
+					rec := cfDNSRecord{Name: "example.com", Type: "CAA", Content: `0 issue "letsencrypt.org"`}
+					rec.Data.Tag = "issue"
+					rec.Data.Value = "letsencrypt.org"
+					resp.Result = []cfDNSRecord{rec}
+				}
+				_ = json.NewEncoder(&buf).Encode(resp)
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(&buf),
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+			}, nil
+		}),
+	}
+	defer func() { cfHTTPClient = oldClient }()
+
+	label, recs, err := ReadCloudflareCAA(context.Background(), "tok", "example.com", "api.example.com")
+	if err != nil {
+		t.Fatalf("ReadCloudflareCAA error: %v", err)
+	}
+	if label != "example.com" || len(recs) != 1 || recs[0].Tag != "issue" || recs[0].Value != "letsencrypt.org" {
+		t.Errorf("got (%q, %+v), want (example.com, [issue letsencrypt.org])", label, recs)
+	}
+}

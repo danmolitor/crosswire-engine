@@ -680,6 +680,7 @@ type CFProvider struct {
 	mu      sync.Mutex
 	zones   map[string]cfZoneMemo
 	records map[string]cfRecordMemo
+	caas    map[string]cfCAAMemo
 	readErr error
 }
 
@@ -691,12 +692,18 @@ type cfRecordMemo struct {
 	st  CFState
 	err error
 }
+type cfCAAMemo struct {
+	label string
+	recs  []CAARecord
+	err   error
+}
 
 func newCFProvider(cfg RunConfig) *CFProvider {
 	p := &CFProvider{
 		defaultZone: cfg.CloudflareZone,
 		zones:       map[string]cfZoneMemo{},
 		records:     map[string]cfRecordMemo{},
+		caas:        map[string]cfCAAMemo{},
 	}
 	tok := cfg.CloudflareToken
 	if tok == "" {
@@ -767,6 +774,30 @@ func (p *CFProvider) Record(ctx context.Context, zone, name string) (CFState, er
 	return st, err
 }
 
+// CAA returns the effective CAA records governing domain in zone (walking up
+// parent labels to zone apex), memoized.
+func (p *CFProvider) CAA(ctx context.Context, zone, domain string) (string, []CAARecord, error) {
+	if p.initErr != nil {
+		return "", nil, p.initErr
+	}
+	key := zone + "|" + normalizeDomain(domain)
+	p.mu.Lock()
+	if m, ok := p.caas[key]; ok {
+		p.mu.Unlock()
+		return m.label, m.recs, m.err
+	}
+	p.mu.Unlock()
+
+	label, recs, err := ReadCloudflareCAA(ctx, p.token, zone, domain)
+	p.mu.Lock()
+	p.caas[key] = cfCAAMemo{label: label, recs: recs, err: err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return label, recs, err
+}
+
 func (p *CFProvider) Health() ProviderRead {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -812,4 +843,12 @@ func readRecord(ctx context.Context, p *Providers, zone, name string) (CFState, 
 		return CFState{}, err
 	}
 	return cp.Record(ctx, zone, name)
+}
+
+func readCAA(ctx context.Context, p *Providers, zone, domain string) (string, []CAARecord, error) {
+	cp, err := p.cf(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return cp.CAA(ctx, zone, domain)
 }

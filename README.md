@@ -8,7 +8,7 @@ Every vendor dashboard can look green while your system is broken. Crosswire ind
 * **Complements IaC and monitoring:** Terraform checks whether a provider matches your state file. Monitoring watches runtime symptoms. Crosswire checks whether **Provider A and Provider B agree in live reality** — whether configured by Terraform, vendor consoles, CI, or an AI agent.
 * **Epistemically honest:** Every check returns `PASS`, `FAIL` (with a machine-readable failure mode + expected vs. observed evidence), or `UNKNOWN` (unreadable provider or unmet precondition — never coerced to `PASS`).
 
-See [CHARTER.md](CHARTER.md) for the mission, engineering principles, and roadmap.
+See [CHARTER.md](CHARTER.md) for the mission, engineering principles, and roadmap, and [FAILURES.md](FAILURES.md) for the real-world production incidents motivating each contract.
 
 ---
 
@@ -96,22 +96,32 @@ Tip — add one rule to your `CLAUDE.md` or agent instructions:
 
 ---
 
-## Run in GitHub Actions (post-deploy verification)
+## Run in GitHub Actions (post-deploy & daily continuous verification)
 
-Commit your secret-free `crosswire.yaml`, then add a step after your deploy job (`crosswire ci --print-workflow`):
+Commit your secret-free `crosswire.yaml`, then run Crosswire after every deploy **and** on a daily schedule (to catch drift between deploys — like a deleted ACM renewal CNAME or a CAA change weeks before expiry):
 
 ```yaml
-- name: Verify infrastructure contracts (Crosswire)
-  uses: danmolitor/crosswire-engine@v0.2.0
-  with:
-    config: crosswire.yaml
-    env: prod
-    fail-on-unknown: "true"
-  env:
-    CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *" # daily continuous verification
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify infrastructure contracts (Crosswire)
+        uses: danmolitor/crosswire-engine@v0.2.0
+        with:
+          config: crosswire.yaml
+          env: prod
+          fail-on-unknown: "true"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 ```
 
-The action downloads the static binary, verifies your stack, exports `status` (`PASS` / `FAIL` / `UNKNOWN`) and `exit-code` (`0` / `1` / `2`), and posts a Markdown verdict table to `$GITHUB_STEP_SUMMARY`.
+The action downloads the static binary, verifies your stack, exports `status` (`PASS` / `FAIL` / `UNKNOWN`) and `exit-code` (`0` / `1` / `2`), and posts a Markdown verdict table to `$GITHUB_STEP_SUMMARY`. Run `crosswire ci --print-workflow` for a copy-paste snippet.
 
 ---
 
@@ -165,11 +175,11 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 
 | Contract | Kind | Method | Providers | Target keys | Failure modes |
 |---|---|---|---|---|---|
-| `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` *(checks both issuance & auto-renewal)* |
+| `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` · `caa-blocked` *(issuance, renewal & CAA)* |
 | `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
 | `ALB_ROUTES_TO_TG` | Relational | API | AWS (ALB ↔ TG) | `alb` + `target-group`✳ | `no-rule-match` · `wrong-target-group` |
 | `EC2_INSTANCE_PROFILE` | Relational | API | AWS (EC2 ↔ IAM) | `ec2` + `instance-profile`✳ | `none-attached` · `wrong-profile-attached` |
-| `GITHUB_OIDC_ASSUMES_ROLE` | Relational | API | GitHub ↔ AWS IAM | `iam-role` + `github-repo` (+ `github-branch`) | `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` |
+| `GITHUB_OIDC_ASSUMES_ROLE` | Relational | API | GitHub Workflow ↔ AWS IAM | `iam-role` + `github-repo` (+ `github-branch`, `github-workflow`) | `missing-id-token-permission` · `workflow-role-mismatch` · `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` · `wrong-subject-scope` |
 | `CALLBACK_REGISTERED` | Relational | Probe | AWS Cognito ↔ Google | `cognito-pool` | `not-registered` *(live unauthenticated Google authorize probe)* |
 | `DNS_CNAME` | Assertion | API | Cloudflare | `cf-record` + `cf-expect-target`✳ (+ `cf-expect-proxied`✳) | `missing` · `wrong-target` · `proxy-mismatch` |
 | `SECURITY_GROUP_PORTS` | Assertion | API | AWS | `security-group` + `expect-ports`✳ | `unexpected-port` · `missing-port` |

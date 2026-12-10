@@ -23,7 +23,7 @@ func (dnsValidationContract) Meta() ContractMeta {
 		Providers:         []string{"aws", "cloudflare"},
 		RequiredKeys:      []string{"domain"},
 		OptionalKeys:      []string{"aws-region", "aws-profile", "cf-zone"},
-		Summary:           "ACM DNS validation CNAME exists in Cloudflare, is unproxied, and matches ACM's expected value (issuance and renewal)",
+		Summary:           "ACM DNS validation CNAME exists in Cloudflare, is unproxied, matches ACM's value, and is not blocked by CAA (issuance and renewal)",
 		Permissions:       []string{"aws:acm:ListCertificates", "aws:acm:DescribeCertificate", "cloudflare:zone:read", "cloudflare:dns:read"},
 		OutOfScope:        "Does not verify public DNS resolver propagation or TLS certificate attachment on load balancers.",
 	}
@@ -41,6 +41,16 @@ func (dnsValidationContract) Evaluate(ctx context.Context, t Target, p *Provider
 			cfErr = zErr
 		} else {
 			cf, cfErr = readRecord(ctx, p, zone, aws.ValidationName)
+			if cfErr == nil {
+				caaLabel, caaRecs, caaErr := readCAA(ctx, p, zone, domain)
+				if caaErr != nil {
+					cfErr = caaErr
+				} else {
+					cf.CAAChecked = true
+					cf.CAALabel = caaLabel
+					cf.CAARecords = caaRecs
+				}
+			}
 		}
 	}
 	return judgeACMDNS(domain, aws, awsErr, cf, cfErr)

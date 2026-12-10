@@ -40,6 +40,7 @@ environments:
       - ref: i-0123456789abcdef0
     iam_roles:
       - name: my-oidc-role
+        github_workflow: .github/workflows/deploy.yml  # optional: verifies id-token: write, role-to-assume & exact sub claims
     security_groups:
       - ref: sg-0123
     ssm_params:

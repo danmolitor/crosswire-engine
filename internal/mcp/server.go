@@ -180,6 +180,7 @@ func verifyToolSchema() map[string]any {
 				"iam_role":          strProp("Target IAM role name for GITHUB_OIDC_ASSUMES_ROLE."),
 				"github_repo":       strProp("Target GitHub repository (owner/repo) for GITHUB_OIDC_ASSUMES_ROLE."),
 				"github_branch":     strProp("Optional GitHub branch for GITHUB_OIDC_ASSUMES_ROLE."),
+				"github_workflow":   strProp("Optional local path to .github/workflows/*.yml for two-sided OIDC verification (id-token: write, role-to-assume, and exact environment/branch/PR sub claims)."),
 				"security_group":    strProp("Target security group id or name for SECURITY_GROUP_PORTS."),
 				"expect_ports":      strProp("Comma-separated expected inbound ports for SECURITY_GROUP_PORTS, e.g. \"22,443\"."),
 				"ssm_param":         strProp("Target SSM Parameter Store name for SSM_PARAMETER."),
@@ -275,6 +276,7 @@ func callVerify(raw json.RawMessage) map[string]any {
 		IAMRole         string   `json:"iam_role"`
 		GitHubRepo      string   `json:"github_repo"`
 		GitHubBranch    string   `json:"github_branch"`
+		GitHubWorkflow  string   `json:"github_workflow"`
 		SecurityGroup   string   `json:"security_group"`
 		ExpectPorts     string   `json:"expect_ports"`
 		SSMParam        string   `json:"ssm_param"`
@@ -302,6 +304,7 @@ func callVerify(raw json.RawMessage) map[string]any {
 		IAMRole:         args.IAMRole,
 		GitHubRepo:      args.GitHubRepo,
 		GitHubBranch:    args.GitHubBranch,
+		GitHubWorkflow:  args.GitHubWorkflow,
 		SecurityGroup:   args.SecurityGroup,
 		ExpectPorts:     args.ExpectPorts,
 		SSMParam:        args.SSMParam,

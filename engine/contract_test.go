@@ -202,3 +202,49 @@ func TestEvalACMDNS_UnknownNeverPass(t *testing.T) {
 		t.Errorf("ISSUED missing renewal record: got status=%q context=%v", cr.Status, cr.Context)
 	}
 }
+
+func TestACMDNSValidationContract_CAA(t *testing.T) {
+	baseAWS := AWSState{Domain: "api.example.com", Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue}
+	baseCF := func(label string, recs ...CAARecord) CFState {
+		return CFState{
+			Zone: "example.com", Found: true, Proxied: false, Content: testValue,
+			CAAChecked: true, CAALabel: label, CAARecords: recs,
+		}
+	}
+
+	tests := []struct {
+		desc       string
+		aws        AWSState
+		cf         CFState
+		wantStatus Status
+		wantMode   FailureMode
+	}{
+		{"no CAA records => PASS", baseAWS, baseCF(""), StatusPass, FailureNone},
+		{"iodef only => PASS", baseAWS, baseCF("example.com", CAARecord{Tag: "iodef", Value: "mailto:sec@example.com"}), StatusPass, FailureNone},
+		{"amazon.com allowed => PASS", baseAWS, baseCF("example.com", CAARecord{Tag: "issue", Value: "letsencrypt.org"}, CAARecord{Tag: "issue", Value: "amazon.com"}), StatusPass, FailureNone},
+		{"amazontrust.com with params => PASS", baseAWS, baseCF("example.com", CAARecord{Tag: "issue", Value: "amazontrust.com; validationmethods=dns-01"}), StatusPass, FailureNone},
+		{"only letsencrypt.org => FAIL caa-blocked", baseAWS, baseCF("example.com", CAARecord{Tag: "issue", Value: "letsencrypt.org"}), StatusFail, FailureCAABlocked},
+		{"deny all semicolon => FAIL caa-blocked", baseAWS, baseCF("example.com", CAARecord{Tag: "issue", Value: ";"}), StatusFail, FailureCAABlocked},
+		{"wildcard governed by issuewild (blocks amazon) => FAIL caa-blocked",
+			AWSState{Domain: "*.example.com", Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
+			baseCF("example.com", CAARecord{Tag: "issue", Value: "amazon.com"}, CAARecord{Tag: "issuewild", Value: "letsencrypt.org"}),
+			StatusFail, FailureCAABlocked},
+		{"wildcard governed by issuewild (allows amazonaws.com) => PASS",
+			AWSState{Domain: "*.example.com", Status: "PENDING_VALIDATION", ValidationName: testName, ValidationValue: testValue},
+			baseCF("example.com", CAARecord{Tag: "issue", Value: "letsencrypt.org"}, CAARecord{Tag: "issuewild", Value: "amazonaws.com"}),
+			StatusPass, FailureNone},
+		{"ISSUED cert blocked by CAA => FAIL caa-blocked (renewal)",
+			AWSState{Domain: "api.example.com", Status: "ISSUED", ValidationName: testName, ValidationValue: testValue},
+			baseCF("example.com", CAARecord{Tag: "issue", Value: "digicert.com"}),
+			StatusFail, FailureCAABlocked},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			got := ACMDNSValidationContract(tt.aws, tt.cf)
+			if got.Status != tt.wantStatus || got.FailureMode != tt.wantMode {
+				t.Errorf("got %s/%s, want %s/%s (observed %q)", got.Status, got.FailureMode, tt.wantStatus, tt.wantMode, got.Observed)
+			}
+		})
+	}
+}

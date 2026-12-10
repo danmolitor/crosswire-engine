@@ -145,6 +145,9 @@ func judgeStripeWebhook(ref string, minDays int, wh StripeWebhookState, whErr er
 		"url":         wh.URL,
 		"http_status": strconv.Itoa(httpProbe.HeadStatus),
 	}
+	if httpProbe.HeadLocation != "" {
+		cr.Context["head_location"] = httpProbe.HeadLocation
+	}
 	if httpProbe.OptionsStatus > 0 {
 		cr.Context["options_status"] = strconv.Itoa(httpProbe.OptionsStatus)
 	}
@@ -206,9 +209,49 @@ func StripeWebhookHTTPContract(wh StripeWebhookState, probe WebhookHTTPProbeStat
 			wh.URL, probe.OptionsStatus)
 	}
 
+	// 3xx redirects: Stripe does NOT follow redirects on webhook delivery.
+	// Permanent redirects (301/308) or cross-host redirects (e.g. apex -> www)
+	// are definitive webhook configuration bugs. A same-host 302/303/307 (e.g.
+	// auth middleware redirecting unauthenticated HEAD to "/") is reported
+	// honestly without claiming the POST handler itself was verified.
+	if probe.HeadStatus >= 300 && probe.HeadStatus <= 399 {
+		if probe.HeadStatus == 301 || probe.HeadStatus == 308 || isCrossHostRedirect(wh.URL, probe.HeadLocation) {
+			return Result{
+				Status:      StatusFail,
+				FailureMode: FailureWebhookRedirect,
+				Expected:    fmt.Sprintf("Stripe webhook %s (%s) does not redirect (Stripe treats 3xx as failed delivery)", wh.ID, wh.URL),
+				Observed:    fmt.Sprintf("HTTP HEAD %s returned %d redirect to %q (Stripe does not follow redirects)", wh.URL, probe.HeadStatus, orDash(probe.HeadLocation)),
+			}, ""
+		}
+		return Result{
+			Status:   StatusPass,
+			Expected: expected,
+			Observed: fmt.Sprintf("webhook %s enabled; valid TLS; host reachable (HEAD returned %d -> %q, typical when auth middleware intercepts HEAD on a POST-only route; POST handler and signature verification not probed)",
+				wh.ID, probe.HeadStatus, orDash(probe.HeadLocation)),
+		}, ""
+	}
+
 	return Result{
 		Status:   StatusPass,
 		Expected: expected,
 		Observed: fmt.Sprintf("webhook %s enabled; valid TLS; HTTP HEAD returned %d (endpoint/route acknowledged; signature verification not probed)", wh.ID, probe.HeadStatus),
 	}, ""
+}
+
+func isCrossHostRedirect(origURL, location string) bool {
+	if location == "" {
+		return false
+	}
+	orig, err := url.Parse(origURL)
+	if err != nil {
+		return false
+	}
+	loc, err := url.Parse(location)
+	if err != nil {
+		return false
+	}
+	if loc.Host == "" {
+		return false // relative same-host redirect (e.g. "/" or "/login")
+	}
+	return !strings.EqualFold(orig.Hostname(), loc.Hostname())
 }

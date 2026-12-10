@@ -17,14 +17,13 @@ Crosswire is **"integration tests for your infrastructure — integration tests 
 - **Foundation & Distribution (Phases 1 & 2A): ✅ Built & race-tested**
   - Explicit `RunConfig`, thread-safe multi-region AWS/CF/Google/TLS/DNS/Resend/Stripe/Vercel/Railway/Deployments/HTTP provider registry, v2 multi-env `crosswire.yaml`, `crosswire discover` (verify-by-default with `[confirmed]` vs `[inferred]` provenance + explicit coverage gaps), `crosswire setup`, `crosswire permissions`, full-parity `crosswire mcp`, composite `action.yml`, and 5-target static release script.
 - **Stack A + Stack B + Level 3 Functional Contracts (21 total): ✅ Built & race-tested**
-  - **19 of 21 live-proven** against Dan's real AWS + Cloudflare + Resend + Vercel + Railway + Forme + Balanced Biologics infrastructure (`33 discovered contracts across 10 providers: 31 PASSED · 2 FAILED · 0 UNKNOWN`, plus live negative CORS verification).
-  - **2 unit-tested, awaiting first live run:** `STRIPE_WEBHOOK_REACHABILITY` (needs restricted read-only `STRIPE_API_KEY=rk_live_...` with `Webhook Endpoints: Read`) and `CLOUDFLARE_ALB_ORIGIN` (no active CF CNAME → AWS ALB in current zones).
+  - **20 of 21 live-proven** against Dan's real AWS + Cloudflare + Resend + Stripe + Vercel + Railway + Forme + Balanced Biologics infrastructure (`34 discovered contracts across 11 providers` — and `16/16 PASSED` under `--domain formepdf.com`, plus live positive/negative CORS verification).
+  - **1 unit-tested, awaiting first live run:** `CLOUDFLARE_ALB_ORIGIN` (no active CF CNAME → AWS ALB in current zones).
 
 **Next up (External Validation & Release):**
-1. Live-verify `STRIPE_WEBHOOK_REACHABILITY` with a restricted read-only `STRIPE_API_KEY` (`rk_live_...`).
-2. Push `main` and tag `v0.2.0` so GitHub Releases publishes static binaries and `action.yml` goes live.
-3. Put `crosswire discover` in front of 3–5 outside developers on stacks Dan didn't configure, and record real findings, false positives, and missed relationships before expanding further.
-4. Next Level 3 wave (after external feedback): Auth redirect & JWT issuer/audience alignment (Clerk / Supabase Auth ↔ deployed domains & API), plus database network access (MongoDB Atlas / RDS / Supabase).
+1. Push `main` and tag `v0.2.0` so GitHub Releases publishes static binaries and `action.yml` goes live.
+2. Put `crosswire discover` in front of 3–5 outside developers on stacks Dan didn't configure, and record real findings, false positives, and missed relationships before expanding further.
+3. Next Level 3 wave (after external feedback): Auth redirect & JWT issuer/audience alignment (Clerk / Supabase Auth ↔ deployed domains & API), plus database network access (MongoDB Atlas / RDS / Supabase).
 
 ---
 

@@ -112,6 +112,7 @@ func stripeGet(ctx context.Context, apiKey, endpoint string, dst any) error {
 type WebhookHTTPProbeState struct {
 	HeadStatus    int    `json:"head_status"`
 	HeadAllow     string `json:"head_allow,omitempty"`
+	HeadLocation  string `json:"head_location,omitempty"`
 	OptionsStatus int    `json:"options_status,omitempty"`
 	OptionsAllow  string `json:"options_allow,omitempty"`
 	OptionsErr    string `json:"options_err,omitempty"`
@@ -138,6 +139,7 @@ func ProbeWebhookHTTP(ctx context.Context, rawURL string) (WebhookHTTPProbeState
 
 	st.HeadStatus = resp.StatusCode
 	st.HeadAllow = strings.TrimSpace(resp.Header.Get("Allow"))
+	st.HeadLocation = strings.TrimSpace(resp.Header.Get("Location"))
 
 	if st.HeadStatus == http.StatusNotFound {
 		optReq, oErr := http.NewRequestWithContext(ctx, http.MethodOptions, rawURL, nil)

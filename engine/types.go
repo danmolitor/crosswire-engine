@@ -112,6 +112,7 @@ const (
 	FailureInsecureURL          FailureMode = "insecure-url"            // webhook URL does not use https://
 	FailureEndpoint5xx          FailureMode = "endpoint-5xx"            // live HTTP probe returned HTTP 5xx (origin/gateway down)
 	FailureWebhookRouteNotFound FailureMode = "webhook-route-not-found" // both HEAD and OPTIONS returned 404 (no handler at path)
+	FailureWebhookRedirect      FailureMode = "webhook-redirect"        // cross-host/permanent 301/308 redirect (Stripe does not follow redirects)
 
 	// API_ENDPOINT_ALIGNMENT modes (TLS failure modes shared with TLS_LIVE_PRESENTATION).
 	FailureLocalTargetInProd FailureMode = "local-target-in-prod" // production deployment points API URL at localhost/loopback/.local

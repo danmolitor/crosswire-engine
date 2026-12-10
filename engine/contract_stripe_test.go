@@ -83,6 +83,22 @@ func TestJudgeStripeWebhook(t *testing.T) {
 		}
 	})
 
+	t.Run("permanent 301 apex->www redirect => FAIL webhook-redirect", func(t *testing.T) {
+		probe := WebhookHTTPProbeState{HeadStatus: 301, HeadLocation: "https://www.example.com/webhooks/stripe"}
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, probe, nil, roots)
+		if cr.Status != StatusFail || cr.FailureMode != FailureWebhookRedirect {
+			t.Errorf("got %s/%s, want FAIL/webhook-redirect", cr.Status, cr.FailureMode)
+		}
+	})
+
+	t.Run("same-host 302 auth redirect on HEAD => PASS with honest caveat", func(t *testing.T) {
+		probe := WebhookHTTPProbeState{HeadStatus: 302, HeadLocation: "/"}
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, probe, nil, roots)
+		if cr.Status != StatusPass {
+			t.Errorf("got %s/%s, want PASS", cr.Status, cr.FailureMode)
+		}
+	})
+
 	t.Run("network/API errors => UNKNOWN", func(t *testing.T) {
 		if cr := judgeStripeWebhook("we_123", 14, StripeWebhookState{}, errors.New("401"), TLSProbeState{}, nil, WebhookHTTPProbeState{}, nil, roots); cr.Status != StatusUnknown {
 			t.Errorf("stripe error must be UNKNOWN, got %+v", cr)

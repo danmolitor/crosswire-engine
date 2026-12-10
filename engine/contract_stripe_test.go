@@ -111,3 +111,22 @@ func TestJudgeStripeWebhook(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveStripeKey_RejectsFullSecretKeys(t *testing.T) {
+	t.Setenv("CROSSWIRE_STRIPE_KEY", "")
+	t.Setenv("STRIPE_API_KEY", "")
+
+	if _, err := ResolveStripeKey("sk_live_123456"); err == nil {
+		t.Fatal("expected error refusing sk_live_ full-access key")
+	}
+	if _, err := ResolveStripeKey("sk_test_123456"); err == nil {
+		t.Fatal("expected error refusing sk_test_ full-access key")
+	}
+
+	t.Setenv("STRIPE_API_KEY", "rk_live_fallback")
+	t.Setenv("CROSSWIRE_STRIPE_KEY", "rk_live_preferred")
+	got, err := ResolveStripeKey("")
+	if err != nil || got != "rk_live_preferred" {
+		t.Fatalf("got (%q, %v), want (rk_live_preferred, nil)", got, err)
+	}
+}

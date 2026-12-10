@@ -69,7 +69,7 @@ func TestPrintDiscoverOutput_ShowsProvenanceAndGaps(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	printDiscoverOutput(&buf, disc, true, rep, "")
+	printDiscoverOutput(&buf, disc, true, rep, nil, "", "")
 	out := buf.String()
 	for _, want := range []string{
 		"1 PASSED  ·  1 FAILED  ·  0 UNKNOWN",

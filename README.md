@@ -28,11 +28,13 @@ One binary gives you everything: `crosswire discover`, `crosswire setup`, `cross
 ### 2. Discover & verify in one command (zero config)
 
 ```bash
-crosswire discover                                       # discovers + verifies + shows coverage gaps
-crosswire discover --domain formepdf.com                 # scope to one project/domain (and linked backends)
-crosswire discover --regions us-east-1,us-east-2         # scan multiple AWS regions
-crosswire discover --no-verify                           # inspect proposed contracts without evaluating
-crosswire discover --write crosswire.yaml                # discover, verify, and save secret-free v2 YAML
+crosswire discover                                                      # discovers + verifies + shows coverage gaps (auto-scopes in linked repos; --all for all accounts)
+crosswire discover --domain formepdf.com                                # scope to one project/domain (and linked backends)
+crosswire discover --domain formepdf.com --save-baseline crosswire.baseline.json   # save secret-free baseline
+crosswire discover --domain formepdf.com --baseline crosswire.baseline.json        # fail CI on regressions OR disappeared contracts
+crosswire discover --regions us-east-1,us-east-2                        # scan multiple AWS regions
+crosswire discover --no-verify                                          # inspect proposed contracts without evaluating
+crosswire discover --write crosswire.yaml                               # discover, verify, and save secret-free v2 YAML
 ```
 
 `crosswire discover` scans your ambient AWS credentials, Cloudflare zones/CNAMEs, and local `.github/workflows/*.yml` in parallel (strictly read-only), distinguishes **`confirmed`** relationships from **`inferred`** associations, evaluates every discovered contract through the deterministic verification engine, and reports explicit **coverage gaps**.
@@ -124,16 +126,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Verify infrastructure contracts (Crosswire)
-        uses: danmolitor/crosswire-engine@v0.2.0
+        uses: danmolitor/crosswire-engine@v0.3.0
         with:
-          config: crosswire.yaml
-          env: prod
+          mode: discover
+          domain: formepdf.com
+          baseline: crosswire.baseline.json
           fail-on-unknown: "true"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CROSSWIRE_STRIPE_KEY: ${{ secrets.CROSSWIRE_STRIPE_KEY }}
 ```
 
-The action downloads the static binary, verifies your stack, exports `status` (`PASS` / `FAIL` / `UNKNOWN`) and `exit-code` (`0` / `1` / `2`), and posts a Markdown verdict table to `$GITHUB_STEP_SUMMARY`. Run `crosswire ci --print-workflow` for a copy-paste snippet.
+The action downloads the static binary, verifies your stack (either `mode: verify` with `crosswire.yaml` or `mode: discover` with `domain`), optionally diffs against a committed `crosswire.baseline.json` to catch regressions and **disappeared contracts**, exports `status` (`PASS` / `FAIL` / `UNKNOWN`) and `exit-code` (`0` / `1` / `2`), and posts a Markdown verdict table to `$GITHUB_STEP_SUMMARY`. Run `crosswire ci --print-workflow` for a copy-paste snippet.
 
 ---
 
@@ -212,7 +216,7 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 | `SSM_PARAMETER` | Assertion | API | AWS | `ssm-param` + `expect-value`✳ | `missing-parameter` · `value-mismatch` *(values always redacted)* |
 
 Environment variables automatically picked up by `crosswire discover` and `crosswire verify` (all read-only):
-`~/.aws` (`AWS_PROFILE`, `AWS_REGION`), `CLOUDFLARE_API_TOKEN`, `RESEND_API_KEY`, `STRIPE_API_KEY`, `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`; falls back to local `vercel login`), `RAILWAY_API_TOKEN` / `RAILWAY_TOKEN` (falls back to local `railway login`).
+`~/.aws` (`AWS_PROFILE`, `AWS_REGION`), `CLOUDFLARE_API_TOKEN`, `RESEND_API_KEY`, `CROSSWIRE_STRIPE_KEY` (read-only `rk_*` restricted key; `sk_*` root keys are refused), `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`; falls back to local `vercel login`), `RAILWAY_API_TOKEN` / `RAILWAY_TOKEN` (falls back to local `railway login`).
 
 ✳ = call-time flag, intentionally absent from `crosswire.yaml`.
 

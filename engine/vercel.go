@@ -290,6 +290,7 @@ func readVercelProjectDeployments(ctx context.Context, token, teamID, projectID,
 		return DeploymentConfig{
 			ID:              fmt.Sprintf("vercel:%s:%s", projectName, target),
 			Provider:        "vercel",
+			ProjectID:       projectID,
 			Project:         projectName,
 			Environment:     target,
 			EnvClass:        ClassifyProviderEnv("vercel", target),

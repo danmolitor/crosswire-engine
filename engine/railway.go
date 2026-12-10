@@ -35,6 +35,7 @@ type RailwayDomainState struct {
 	Domain            string             `json:"domain"`
 	Found             bool               `json:"found"`
 	ID                string             `json:"id,omitempty"`
+	ProjectID         string             `json:"project_id,omitempty"`
 	ProjectName       string             `json:"project_name,omitempty"`
 	EnvironmentName   string             `json:"environment_name,omitempty"`
 	ServiceName       string             `json:"service_name,omitempty"`
@@ -223,6 +224,7 @@ func ListRailwayCustomDomains(ctx context.Context, token string) ([]RailwayDomai
 					Domain:            dn,
 					Found:             true,
 					ID:                cd.ID,
+					ProjectID:         k.projectID,
 					ProjectName:       k.projectName,
 					EnvironmentName:   k.envName,
 					ServiceName:       k.serviceName,
@@ -353,6 +355,7 @@ func ListRailwayDeployments(ctx context.Context, token string) ([]DeploymentConf
 			dc := DeploymentConfig{
 				ID:              fmt.Sprintf("railway:%s/%s/%s", k.projectName, k.envName, k.serviceName),
 				Provider:        "railway",
+				ProjectID:       k.projectID,
 				Project:         k.projectName,
 				Service:         k.serviceName,
 				Environment:     k.envName,

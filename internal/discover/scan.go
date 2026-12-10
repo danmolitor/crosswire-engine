@@ -44,10 +44,7 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 	if resendKey == "" {
 		resendKey = os.Getenv("RESEND_API_KEY")
 	}
-	stripeKey := opts.StripeAPIKey
-	if stripeKey == "" {
-		stripeKey = os.Getenv("STRIPE_API_KEY")
-	}
+	stripeKey, stripeKeyErr := engine.ResolveStripeKey(opts.StripeAPIKey)
 	vercelToken := engine.ResolveVercelToken(opts.VercelToken)
 	vercelTeam := opts.VercelTeamID
 	if vercelTeam == "" {
@@ -55,11 +52,24 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 	}
 	railwayToken := engine.ResolveRailwayToken(opts.RailwayToken)
 
+	var repoLinks RepoLinks
+	if len(opts.Domains) == 0 && !opts.All {
+		repoLinks = DetectRepoLinks(repoDir)
+	}
+
 	snap := Snapshot{
 		AWSProfile:   profile,
 		RepoDir:      repoDir,
 		DomainFilter: append([]string(nil), opts.Domains...),
+		RepoLinks:    repoLinks,
 		Git:          config.DetectGit(repoDir),
+	}
+	if stripeKeyErr != nil {
+		snap.ScanNotes = append(snap.ScanNotes, CoverageGap{
+			Area:   "stripe",
+			Item:   "CROSSWIRE_STRIPE_KEY",
+			Reason: stripeKeyErr.Error(),
+		})
 	}
 
 	var (

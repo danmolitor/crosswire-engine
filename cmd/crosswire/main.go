@@ -22,8 +22,10 @@ import (
 	"github.com/joho/godotenv"
 
 	"crosswire/engine"
+	"crosswire/internal/baseline"
 	"crosswire/internal/config"
 	"crosswire/internal/mcp"
+	"time"
 )
 
 // version is overridable at build time: -ldflags "-X main.version=v1.2.3".
@@ -109,6 +111,9 @@ func runVerifyCLI(args []string) {
 	configPath := fs.String("config", "", "targets file (default: ./crosswire.yaml if present)")
 	envSel := fs.String("env", "", "comma-separated environments to verify (default: all configured)")
 	contractSel := fs.String("contract", "", "run only these contract(s), comma-separated; omit to run all applicable")
+	baselinePath := fs.String("baseline", "", "compare verification results against a saved baseline JSON (fails on regressions or disappeared contracts)")
+	saveBaselinePath := fs.String("save-baseline", "", "save verification results to a secret-free baseline JSON file")
+	force := fs.Bool("force", false, "overwrite existing --save-baseline file without prompting")
 	jsonOut := fs.Bool("json", false, "output the verification report as JSON")
 
 	// Scope override flags (highest precedence: flags > env > config).
@@ -220,17 +225,68 @@ func runVerifyCLI(args []string) {
 		os.Exit(2)
 	}
 
+	var loadedBaseline *baseline.File
+	if *baselinePath != "" {
+		bf, err := baseline.Load(*baselinePath)
+		if err != nil {
+			fatal("baseline: %v", err)
+		}
+		loadedBaseline = &bf
+	}
+
 	baseCfg := cfg.BaseRunConfig(ov)
 	rep, err := engine.VerifyBatch(context.Background(), runs, baseCfg, contracts)
 	if err != nil {
 		fatal("%v", err)
 	}
 
+	var diffRes *baseline.DiffResult
+	entries := make([]baseline.Entry, 0, len(rep.Results))
+	for _, r := range rep.Results {
+		subj := baseline.SubjectFromResult(r)
+		entries = append(entries, baseline.Entry{
+			Key:         baseline.MakeKey(r.Env, r.Contract, subj),
+			Env:         r.Env,
+			Contract:    r.Contract,
+			Subject:     subj,
+			Status:      r.Status,
+			FailureMode: r.FailureMode,
+			Observed:    r.Observed,
+			Reason:      r.Reason,
+		})
+	}
+	if loadedBaseline != nil {
+		d := baseline.Diff(*loadedBaseline, entries)
+		diffRes = &d
+		if d.HasBreakingChange() {
+			rep.OverallStatus = engine.StatusFail
+		}
+	}
+	if *saveBaselinePath != "" {
+		bf := baseline.NewFile(entries, nil, time.Now().UTC())
+		if _, err := writeBaselineFile(*saveBaselinePath, bf, *force, os.Stdin, os.Stderr); err != nil {
+			fatal("save-baseline %s: %v", *saveBaselinePath, err)
+		}
+	}
+
 	if *jsonOut {
-		b, _ := json.MarshalIndent(rep, "", "  ")
-		fmt.Println(string(b))
+		if diffRes != nil {
+			wrapper := struct {
+				engine.Report
+				BaselineDiff *baseline.DiffResult `json:"baseline_diff,omitempty"`
+			}{Report: rep, BaselineDiff: diffRes}
+			b, _ := json.MarshalIndent(wrapper, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+		}
 	} else {
 		printReport(rep)
+		if diffRes != nil {
+			fmt.Println()
+			printBaselineDiff(os.Stdout, *diffRes)
+		}
 	}
 	os.Exit(exitCode(rep.OverallStatus))
 }
@@ -326,8 +382,8 @@ func exitCode(s engine.Status) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: crosswire discover [--domain example.com] [--regions us-east-1,us-east-2] [--no-verify] [--write crosswire.yaml] [--json]")
-	fmt.Fprintln(os.Stderr, "       crosswire verify [--config crosswire.yaml] [--env <envs>] [--contract <name>] [--json] [flags]")
+	fmt.Fprintln(os.Stderr, "usage: crosswire discover [--domain example.com] [--all] [--baseline file.json] [--save-baseline file.json] [--regions us-east-1,us-east-2] [--no-verify] [--write crosswire.yaml] [--json]")
+	fmt.Fprintln(os.Stderr, "       crosswire verify [--config crosswire.yaml] [--env <envs>] [--contract <name>] [--baseline file.json] [--save-baseline file.json] [--json] [flags]")
 	fmt.Fprintln(os.Stderr, "       crosswire setup [--config crosswire.yaml]             # interactive picker -> crosswire.yaml")
 	fmt.Fprintln(os.Stderr, "       crosswire permissions [--config crosswire.yaml]       # print minimum read-only IAM policy & scopes")
 	fmt.Fprintln(os.Stderr, "       crosswire mcp [--print-config]                        # MCP stdio server (or print client config)")
@@ -338,13 +394,15 @@ func usage() {
 
 func githubActionSnippet() string {
 	return `- name: Verify infrastructure contracts (Crosswire)
-  uses: danmolitor/crosswire-engine@v0.2.0
+  uses: danmolitor/crosswire-engine@v0.3.0
   with:
-    config: crosswire.yaml
-    # env: prod
-    # fail-on-unknown: "true"
+    mode: discover
+    domain: example.com
+    baseline: crosswire.baseline.json
+    fail-on-unknown: "true"
   env:
-    CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`
+    CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    CROSSWIRE_STRIPE_KEY: ${{ secrets.CROSSWIRE_STRIPE_KEY }}`
 }
 
 func fatal(format string, a ...any) {

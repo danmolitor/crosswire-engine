@@ -6,9 +6,21 @@ branding:
 
 inputs:
   version:
-    description: "Crosswire release version tag (e.g. v0.2.0), 'latest', or 'source' to build from this action repo"
+    description: "Crosswire release version tag (e.g. v0.3.0), 'latest', or 'source' to build from this action repo"
     required: false
     default: "latest"
+  mode:
+    description: "Command to run: 'verify' (uses crosswire.yaml) or 'discover' (zero-config discovery + verification)"
+    required: false
+    default: "verify"
+  domain:
+    description: "Optional comma-separated domain filter for mode=discover (e.g. formepdf.com)"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional path to a saved crosswire.baseline.json to detect regressions and disappeared contracts"
+    required: false
+    default: ""
   config:
     description: "Path to v2 crosswire.yaml targets file"
     required: false
@@ -79,6 +91,9 @@ runs:
       id: verify
       shell: bash
       env:
+        CW_MODE: ${{ inputs.mode }}
+        CW_DOMAIN: ${{ inputs.domain }}
+        CW_BASELINE: ${{ inputs.baseline }}
         CW_CONFIG: ${{ inputs.config }}
         CW_ENV: ${{ inputs.env }}
         CW_CONTRACTS: ${{ inputs.contracts }}
@@ -86,15 +101,25 @@ runs:
         CW_EXTRA_ARGS: ${{ inputs.extra-args }}
       run: |
         set -uo pipefail
-        ARGS=(verify --json)
-        if [ -n "$CW_CONFIG" ] && [ -f "$CW_CONFIG" ]; then
-          ARGS+=(--config "$CW_CONFIG")
+        if [ "$CW_MODE" = "discover" ]; then
+          ARGS=(discover --json)
+          if [ -n "$CW_DOMAIN" ]; then
+            ARGS+=(--domain "$CW_DOMAIN")
+          fi
+        else
+          ARGS=(verify --json)
+          if [ -n "$CW_CONFIG" ] && [ -f "$CW_CONFIG" ]; then
+            ARGS+=(--config "$CW_CONFIG")
+          fi
+          if [ -n "$CW_ENV" ]; then
+            ARGS+=(--env "$CW_ENV")
+          fi
+          if [ -n "$CW_CONTRACTS" ]; then
+            ARGS+=(--contract "$CW_CONTRACTS")
+          fi
         fi
-        if [ -n "$CW_ENV" ]; then
-          ARGS+=(--env "$CW_ENV")
-        fi
-        if [ -n "$CW_CONTRACTS" ]; then
-          ARGS+=(--contract "$CW_CONTRACTS")
+        if [ -n "$CW_BASELINE" ] && [ -f "$CW_BASELINE" ]; then
+          ARGS+=(--baseline "$CW_BASELINE")
         fi
         if [ -n "$CW_EXTRA_ARGS" ]; then
           # shellcheck disable=SC2206
@@ -122,22 +147,52 @@ runs:
 
         cat "$REPORT_FILE"
 
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && command -v jq >/dev/null 2>&1 && jq -e '.results' "$REPORT_FILE" >/dev/null 2>&1; then
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && command -v jq >/dev/null 2>&1 && (jq -e '.results' "$REPORT_FILE" >/dev/null 2>&1 || jq -e '.bindings' "$REPORT_FILE" >/dev/null 2>&1); then
           {
             echo "### Crosswire Verification — \`${STATUS}\`"
             echo ""
-            echo "| Env | Contract | Kind | Status | Detail |"
-            echo "|---|---|---|---|---|"
-            jq -r '
-              .results[] |
-              [
-                (.env // "—"),
-                .contract,
-                (.kind // "—"),
-                (if .status == "PASS" then "PASS" elif .status == "FAIL" then "FAIL (" + (.failure_mode // "fail") + ")" else "UNKNOWN" end),
-                ((.observed // .reason // "") | gsub("\n"; " ") | gsub("\\|"; "/"))
-              ] | "| " + join(" | ") + " |"
-            ' "$REPORT_FILE"
+            if jq -e '.baseline_diff' "$REPORT_FILE" >/dev/null 2>&1; then
+              jq -r '
+                .baseline_diff |
+                "**Baseline:** previous " + (.baseline_counts.passed|tostring) + "/" + (.baseline_counts.total|tostring) + " passed · current " + (.current_counts.passed|tostring) + "/" + (.current_counts.total|tostring) + " passed" +
+                " (" + ((.unchanged // [])|length|tostring) + " unchanged · " + ((.regressions // [])|length|tostring) + " regressions · " + ((.disappeared // [])|length|tostring) + " disappeared · " + ((.added // [])|length|tostring) + " new)\n"
+              ' "$REPORT_FILE"
+              jq -r '
+                (.baseline_diff.regressions // [])[] |
+                "- **REGRESSION:** `" + .entry.contract + "` (" + (.entry.failure_mode // .entry.status) + ") — " + .entry.subject + " (`" + .prev_status + "` → `" + .entry.status + "`)"
+              ' "$REPORT_FILE"
+              jq -r '
+                (.baseline_diff.disappeared // [])[] |
+                "- **DISAPPEARED:** `" + .contract + "` — " + .subject + " (was `" + .status + "` in baseline)"
+              ' "$REPORT_FILE"
+              echo ""
+            fi
+            if jq -e '.results' "$REPORT_FILE" >/dev/null 2>&1; then
+              echo "| Env | Contract | Kind | Status | Detail |"
+              echo "|---|---|---|---|---|"
+              jq -r '
+                .results[] |
+                [
+                  (.env // "—"),
+                  .contract,
+                  (.kind // "—"),
+                  (if .status == "PASS" then "PASS" elif .status == "FAIL" then "FAIL (" + (.failure_mode // "fail") + ")" else "UNKNOWN" end),
+                  ((.observed // .reason // "") | gsub("\n"; " ") | gsub("\\|"; "/"))
+                ] | "| " + join(" | ") + " |"
+              ' "$REPORT_FILE"
+            else
+              echo "| Contract | Provenance | Subject | Status |"
+              echo "|---|---|---|---|"
+              jq -r '
+                .bindings[] |
+                [
+                  .contract,
+                  .provenance,
+                  .subject,
+                  (if .result.status == "PASS" then "PASS" elif .result.status == "FAIL" then "FAIL (" + (.result.failure_mode // "fail") + ")" else "UNKNOWN" end)
+                ] | "| " + join(" | ") + " |"
+              ' "$REPORT_FILE"
+            fi
             echo ""
             echo "**Providers:**"
             jq -r '.providers[]? | "- `" + .provider + "`: " + (if .readable then "readable" else "UNREADABLE" end) + (if .detail then " (" + .detail + ")" else "" end)' "$REPORT_FILE"

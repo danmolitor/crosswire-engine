@@ -360,3 +360,51 @@ func TestDeriveDomainFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveRepoLinkAutoScopeAndStripeNudge(t *testing.T) {
+	snap := Snapshot{
+		CFConfigured:      true,
+		VercelConfigured:  true,
+		RailwayConfigured: true,
+		RepoLinks:         RepoLinks{RailwayProjectID: "proj_forme"},
+		CFZones: []engine.CFZoneInfo{
+			{ID: "z1", Name: "formepdf.com"},
+			{ID: "z2", Name: "anomica.ai"},
+		},
+		VercelDomains: []engine.VercelDomainState{
+			{Domain: "formepdf.com", ProjectID: "proj_v_forme", ProjectName: "forme-landing", Found: true},
+			{Domain: "anomica.ai", ProjectID: "proj_v_anomica", ProjectName: "anomica", Found: true},
+		},
+		RailwayDomains: []engine.RailwayDomainState{
+			{Domain: "api.formepdf.com", ProjectID: "proj_forme", ProjectName: "forme", ServiceName: "api", Found: true},
+		},
+		Deployments: []engine.DeploymentConfig{
+			{
+				ID: "railway:forme/production/api", Provider: "railway", ProjectID: "proj_forme",
+				Environment: "production", EnvClass: engine.EnvProduction,
+				Domains:    []string{"api.formepdf.com"},
+				StripeKeys: []engine.StripeKeyRef{{VarName: "STRIPE_SECRET_KEY", KeyKind: "secret", Mode: engine.StripeModeLive}},
+				Found:      true,
+			},
+		},
+	}
+
+	res := Derive(snap)
+	if res.ScopeNote == "" || !strings.Contains(res.ScopeNote, "formepdf.com") {
+		t.Fatalf("expected auto-scope note mentioning formepdf.com, got %q", res.ScopeNote)
+	}
+	for _, b := range res.Bindings {
+		if strings.Contains(b.Subject, "anomica.ai") {
+			t.Errorf("unrelated anomica.ai leaked past repo-link auto-scope: %+v", b)
+		}
+	}
+	var sawStripeGap bool
+	for _, g := range res.Gaps {
+		if g.Area == "STRIPE_WEBHOOK_REACHABILITY" && strings.Contains(g.Reason, "CROSSWIRE_STRIPE_KEY") {
+			sawStripeGap = true
+		}
+	}
+	if !sawStripeGap {
+		t.Errorf("expected targeted CROSSWIRE_STRIPE_KEY coverage gap when Stripe keys seen on deployment, got %+v", res.Gaps)
+	}
+}

@@ -187,14 +187,36 @@ type webhookProbeMemo struct {
 	err error
 }
 
-func newStripeProvider(cfg RunConfig) *StripeProvider {
-	p := &StripeProvider{httpProbes: map[string]webhookProbeMemo{}}
-	key := cfg.StripeAPIKey
+// ResolveStripeKey returns the Stripe read-only API key using precedence:
+// explicit RunConfig > CROSSWIRE_STRIPE_KEY > STRIPE_API_KEY.
+// Deterministically refuses full-access root secret keys (sk_live_* / sk_test_*)
+// so Crosswire enforces least privilege at the boundary.
+func ResolveStripeKey(explicit string) (string, error) {
+	key := strings.TrimSpace(explicit)
 	if key == "" {
-		key = os.Getenv("STRIPE_API_KEY")
+		key = strings.TrimSpace(os.Getenv("CROSSWIRE_STRIPE_KEY"))
 	}
 	if key == "" {
-		p.initErr = errors.New("STRIPE_API_KEY not set")
+		key = strings.TrimSpace(os.Getenv("STRIPE_API_KEY"))
+	}
+	if key == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(key, "sk_live_") || strings.HasPrefix(key, "sk_test_") {
+		return "", errors.New("refusing full-access Stripe secret key (sk_*) — create a read-only restricted key (rk_live_... with Webhook Endpoints: Read) and set CROSSWIRE_STRIPE_KEY")
+	}
+	return key, nil
+}
+
+func newStripeProvider(cfg RunConfig) *StripeProvider {
+	p := &StripeProvider{httpProbes: map[string]webhookProbeMemo{}}
+	key, err := ResolveStripeKey(cfg.StripeAPIKey)
+	if err != nil {
+		p.initErr = err
+		return p
+	}
+	if key == "" {
+		p.initErr = errors.New("CROSSWIRE_STRIPE_KEY (or STRIPE_API_KEY) not set")
 		return p
 	}
 	p.apiKey = key

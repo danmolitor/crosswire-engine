@@ -125,8 +125,9 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	}
 
 	if hasStripe {
-		fmt.Fprintln(w, "Stripe (STRIPE_API_KEY):")
-		fmt.Fprintln(w, "  Restricted key with read-only Webhook Endpoints: Read (never reads signing secrets).")
+		fmt.Fprintln(w, "Stripe (CROSSWIRE_STRIPE_KEY, or STRIPE_API_KEY):")
+		fmt.Fprintln(w, "  Restricted key (rk_live_... / rk_test_...) with read-only Webhook Endpoints: Read.")
+		fmt.Fprintln(w, "  Full-access secret keys (sk_live_* / sk_test_*) are refused; signing secrets are never read.")
 		fmt.Fprintln(w)
 	}
 

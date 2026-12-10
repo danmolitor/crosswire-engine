@@ -42,6 +42,7 @@ type Options struct {
 	RailwayToken    string
 	RepoDir         string
 	Domains         []string // optional domain filter (matches exact domain or any subdomain)
+	All             bool     // scan every project across all accounts (bypass repo-link auto-scoping)
 }
 
 // Snapshot is the raw read-only inventory collected by Scan and consumed purely
@@ -59,6 +60,7 @@ type Snapshot struct {
 	RailwayConfigured bool
 	RepoDir           string
 	DomainFilter      []string
+	RepoLinks         RepoLinks
 	Git               config.GitInfo
 	Certs             []DiscoveredCert
 	ALBs              []DiscoveredALB
@@ -121,6 +123,8 @@ type CoverageGap struct {
 // config file, and explicit coverage gaps.
 type Result struct {
 	ProvidersScanned []string      `json:"providers_scanned"`
+	ScopeNote        string        `json:"scope_note,omitempty"`
+	EffectiveDomains []string      `json:"effective_domains,omitempty"`
 	Bindings         []Binding     `json:"bindings"`
 	Gaps             []CoverageGap `json:"coverage_gaps"`
 	Config           *config.File  `json:"-"`
@@ -190,9 +194,16 @@ func Derive(snap Snapshot) Result {
 		env.GitHub.Branch = snap.Git.Branch
 	}
 
-	// Optional --domain scope filter (matches exact domain or subdomains, plus
-	// transitively linked backend deployments such as *.up.railway.app).
+	// Optional --domain scope filter (or repo-linked project auto-scope when
+	// neither --domain nor --all was passed).
 	domainFilters := normalizeDomainFilters(snap.DomainFilter)
+	if len(domainFilters) == 0 && snap.RepoLinks.HasAny() {
+		if inferred := inferDomainsFromRepoLinks(snap); len(inferred) > 0 {
+			domainFilters = inferred
+			res.ScopeNote = fmt.Sprintf("auto-scoped to repo-linked project (%s) — pass --all to scan all accounts", strings.Join(inferred, ", "))
+		}
+	}
+	res.EffectiveDomains = domainFilters
 	hasDomainFilter := len(domainFilters) > 0
 	matchesDomain := func(host string) bool {
 		if !hasDomainFilter {
@@ -941,9 +952,13 @@ func Derive(snap Snapshot) Result {
 
 	// Pass 2: Standalone Stripe, Clerk, and Email sender alignment checks for
 	// deployments not already covered by a linked pair.
+	var stripeDepsSeen []string
 	for _, d := range deploys {
 		if hasDomainFilter && !includedDeploys[d.ID] {
 			continue
+		}
+		if len(d.StripeKeys) > 0 {
+			stripeDepsSeen = append(stripeDepsSeen, d.ID)
 		}
 
 		if len(d.StripeKeys) > 0 && !stripeCovered[d.ID] {
@@ -1004,6 +1019,22 @@ func Derive(snap Snapshot) Result {
 					Reason: "configures email sender variable(s), but RESEND_API_KEY is not set",
 				})
 			}
+		}
+	}
+	if len(stripeDepsSeen) > 0 && !snap.StripeConfigured {
+		alreadyNoted := false
+		for _, g := range res.Gaps {
+			if g.Area == "stripe" {
+				alreadyNoted = true
+				break
+			}
+		}
+		if !alreadyNoted {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "STRIPE_WEBHOOK_REACHABILITY",
+				Item:   strings.Join(stripeDepsSeen, ", "),
+				Reason: "Stripe keys detected on deployment(s), but CROSSWIRE_STRIPE_KEY is not set — mint a read-only restricted key (rk_live_..., Webhook Endpoints: Read) to verify webhooks",
+			})
 		}
 	}
 	if len(deploys) > 0 {
@@ -1147,4 +1178,70 @@ func urlHostname(raw string) string {
 		return ""
 	}
 	return u.Hostname()
+}
+
+// inferDomainsFromRepoLinks collects the root/zone domains associated with any
+// Vercel or Railway project linked to the local repo directory.
+func inferDomainsFromRepoLinks(snap Snapshot) []string {
+	var hosts []string
+	for _, vd := range snap.VercelDomains {
+		if snap.RepoLinks.VercelProjectID != "" && vd.ProjectID == snap.RepoLinks.VercelProjectID {
+			hosts = append(hosts, vd.Domain)
+		}
+	}
+	for _, rwd := range snap.RailwayDomains {
+		if snap.RepoLinks.RailwayProjectID != "" && rwd.ProjectID == snap.RepoLinks.RailwayProjectID {
+			hosts = append(hosts, rwd.Domain)
+		}
+	}
+	for _, d := range snap.Deployments {
+		matched := (d.Provider == "vercel" && snap.RepoLinks.VercelProjectID != "" && d.ProjectID == snap.RepoLinks.VercelProjectID) ||
+			(d.Provider == "railway" && snap.RepoLinks.RailwayProjectID != "" && d.ProjectID == snap.RepoLinks.RailwayProjectID)
+		if !matched {
+			continue
+		}
+		hosts = append(hosts, d.Domains...)
+		for _, s := range d.EmailSenders {
+			hosts = append(hosts, s.Domain)
+		}
+		for _, ck := range d.ClerkKeys {
+			if ck.FrontendAPIHost != "" {
+				hosts = append(hosts, ck.FrontendAPIHost)
+			}
+		}
+	}
+	if len(hosts) == 0 {
+		return nil
+	}
+
+	// Lift subdomains (api.formepdf.com, app.formepdf.com) up to their matching
+	// Cloudflare zone apex (formepdf.com) when present so sibling services
+	// (e.g. Vercel landing page + Railway API) stay in scope together.
+	seen := map[string]bool{}
+	var out []string
+	for _, h := range hosts {
+		hn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		if hn == "" {
+			continue
+		}
+		bestZone := ""
+		for _, z := range snap.CFZones {
+			zn := strings.ToLower(strings.TrimSuffix(z.Name, "."))
+			if hn == zn || strings.HasSuffix(hn, "."+zn) {
+				if len(zn) > len(bestZone) {
+					bestZone = zn
+				}
+			}
+		}
+		target := hn
+		if bestZone != "" {
+			target = bestZone
+		}
+		if !seen[target] {
+			seen[target] = true
+			out = append(out, target)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

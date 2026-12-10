@@ -104,6 +104,7 @@ type EmailSenderRef struct {
 type DeploymentConfig struct {
 	ID              string           `json:"id"` // e.g. "vercel:<project>:production" or "railway:<project>/<env>/<service>"
 	Provider        string           `json:"provider"`
+	ProjectID       string           `json:"project_id,omitempty"`
 	Project         string           `json:"project"`
 	Service         string           `json:"service,omitempty"`
 	Environment     string           `json:"environment"` // raw provider env label

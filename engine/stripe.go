@@ -15,8 +15,14 @@ import (
 )
 
 var (
-	stripeAPIBase    = "https://api.stripe.com/v1"
-	stripeHTTPClient = http.DefaultClient
+	stripeAPIBase      = "https://api.stripe.com/v1"
+	stripeHTTPClient   = http.DefaultClient
+	webhookProbeClient = &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 )
 
 // StripeWebhookState is what the Stripe reader observes about one registered
@@ -99,29 +105,59 @@ func stripeGet(ctx context.Context, apiKey, endpoint string, dst any) error {
 	return json.Unmarshal(body, dst)
 }
 
-// ProbeHTTPHead issues a read-only, non-mutating HEAD request to rawURL without
-// following redirects. Used to detect 5xx gateway/origin failures on webhook
-// destinations without invoking POST handlers.
-func ProbeHTTPHead(ctx context.Context, rawURL string) (int, error) {
+// WebhookHTTPProbeState captures strictly read-only HEAD (and when HEAD returns
+// 404, OPTIONS) observations for a webhook URL. Separating HEAD 404 + OPTIONS 404
+// from HEAD 405 / OPTIONS Allow: POST prevents a nonexistent webhook route from
+// falsely passing.
+type WebhookHTTPProbeState struct {
+	HeadStatus    int    `json:"head_status"`
+	HeadAllow     string `json:"head_allow,omitempty"`
+	OptionsStatus int    `json:"options_status,omitempty"`
+	OptionsAllow  string `json:"options_allow,omitempty"`
+	OptionsErr    string `json:"options_err,omitempty"`
+}
+
+// ProbeWebhookHTTP issues a read-only HEAD request (no redirects). If HEAD
+// returns 404, it also issues a read-only OPTIONS request to distinguish a
+// truly missing route (OPTIONS 404) from a POST-only handler (OPTIONS with
+// Allow: POST) or an ambiguous global OPTIONS responder (no Allow header).
+func ProbeWebhookHTTP(ctx context.Context, rawURL string) (WebhookHTTPProbeState, error) {
+	var st WebhookHTTPProbeState
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
 	if err != nil {
-		return 0, err
+		return st, err
 	}
 	req.Header.Set("User-Agent", "Crosswire-Verifier/1.0 (read-only)")
 
-	cli := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := cli.Do(req)
+	resp, err := webhookProbeClient.Do(req)
 	if err != nil {
-		return 0, err
+		return st, err
 	}
-	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode, nil
+	resp.Body.Close()
+
+	st.HeadStatus = resp.StatusCode
+	st.HeadAllow = strings.TrimSpace(resp.Header.Get("Allow"))
+
+	if st.HeadStatus == http.StatusNotFound {
+		optReq, oErr := http.NewRequestWithContext(ctx, http.MethodOptions, rawURL, nil)
+		if oErr != nil {
+			st.OptionsErr = oErr.Error()
+			return st, nil
+		}
+		optReq.Header.Set("User-Agent", "Crosswire-Verifier/1.0 (read-only)")
+		optResp, oErr := webhookProbeClient.Do(optReq)
+		if oErr != nil {
+			st.OptionsErr = oErr.Error()
+			return st, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(optResp.Body, 4096))
+		optResp.Body.Close()
+		st.OptionsStatus = optResp.StatusCode
+		st.OptionsAllow = strings.TrimSpace(optResp.Header.Get("Allow"))
+	}
+
+	return st, nil
 }
 
 // --- Stripe Provider ---
@@ -140,17 +176,17 @@ type StripeProvider struct {
 	loaded     bool
 	webhooks   []StripeWebhookState
 	loadErr    error
-	headProbes map[string]headProbeMemo
+	httpProbes map[string]webhookProbeMemo
 	readErr    error
 }
 
-type headProbeMemo struct {
-	status int
-	err    error
+type webhookProbeMemo struct {
+	st  WebhookHTTPProbeState
+	err error
 }
 
 func newStripeProvider(cfg RunConfig) *StripeProvider {
-	p := &StripeProvider{headProbes: map[string]headProbeMemo{}}
+	p := &StripeProvider{httpProbes: map[string]webhookProbeMemo{}}
 	key := cfg.StripeAPIKey
 	if key == "" {
 		key = os.Getenv("STRIPE_API_KEY")
@@ -199,19 +235,19 @@ func (p *StripeProvider) Webhook(ctx context.Context, idOrURL string) (StripeWeb
 	return StripeWebhookState{Ref: idOrURL, Found: false}, nil
 }
 
-func (p *StripeProvider) HeadStatus(ctx context.Context, rawURL string) (int, error) {
+func (p *StripeProvider) ProbeHTTP(ctx context.Context, rawURL string) (WebhookHTTPProbeState, error) {
 	p.mu.Lock()
-	if m, ok := p.headProbes[rawURL]; ok {
+	if m, ok := p.httpProbes[rawURL]; ok {
 		p.mu.Unlock()
-		return m.status, m.err
+		return m.st, m.err
 	}
 	p.mu.Unlock()
 
-	code, err := ProbeHTTPHead(ctx, rawURL)
+	st, err := ProbeWebhookHTTP(ctx, rawURL)
 	p.mu.Lock()
-	p.headProbes[rawURL] = headProbeMemo{status: code, err: err}
+	p.httpProbes[rawURL] = webhookProbeMemo{st: st, err: err}
 	p.mu.Unlock()
-	return code, err
+	return st, err
 }
 
 func (p *StripeProvider) Health() ProviderRead {

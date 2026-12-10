@@ -191,3 +191,94 @@ func TestParseELBDNSName(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveDeploymentLevel3Contracts(t *testing.T) {
+	snap := Snapshot{
+		VercelConfigured:  true,
+		RailwayConfigured: true,
+		ResendConfigured:  true,
+		Deployments: []engine.DeploymentConfig{
+			{
+				ID:          "vercel:forme-web:production",
+				Provider:    "vercel",
+				Project:     "forme-web",
+				Environment: "production",
+				EnvClass:    engine.EnvProduction,
+				Domains:     []string{"formepdf.com"},
+				APIEndpoints: []engine.APIEndpointRef{
+					{VarName: "NEXT_PUBLIC_API_URL", URL: "https://api.formepdf.com", Scheme: "https", Host: "api.formepdf.com"},
+				},
+				StripeKeys: []engine.StripeKeyRef{
+					{VarName: "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", KeyKind: "publishable", Mode: engine.StripeModeLive},
+				},
+				Found: true,
+			},
+			{
+				ID:          "railway:forme/production/api",
+				Provider:    "railway",
+				Project:     "forme",
+				Service:     "api",
+				Environment: "production",
+				EnvClass:    engine.EnvProduction,
+				Domains:     []string{"api.formepdf.com"},
+				StripeKeys: []engine.StripeKeyRef{
+					{VarName: "STRIPE_SECRET_KEY", KeyKind: "secret", Mode: engine.StripeModeLive},
+				},
+				EmailSenders: []engine.EmailSenderRef{
+					{VarName: "EMAIL_FROM", Domain: "formepdf.com"},
+				},
+				Found: true,
+			},
+			// Unrelated sibling domain with NO APIEndpoints — must NEVER emit CORS.
+			{
+				ID:          "vercel:blog:production",
+				Provider:    "vercel",
+				Project:     "blog",
+				Environment: "production",
+				EnvClass:    engine.EnvProduction,
+				Domains:     []string{"blog.formepdf.com"},
+				Found:       true,
+			},
+		},
+	}
+
+	res := Derive(snap)
+
+	var gotAPI, gotCORS, gotStripePair, gotEmail bool
+	for _, b := range res.Bindings {
+		switch b.Contract {
+		case engine.ContractAPIEndpointAlignment:
+			if b.Run.Target["deployment"] == "vercel:forme-web:production" && b.Run.Target["target-deployment"] == "railway:forme/production/api" {
+				gotAPI = true
+			}
+		case engine.ContractFrontendAPICORS:
+			if b.Run.Target["frontend-origin"] == "https://blog.formepdf.com" {
+				t.Errorf("unexpected guessed CORS binding for unrelated blog.formepdf.com: %+v", b)
+			}
+			if b.Run.Target["frontend-origin"] == "https://formepdf.com" && b.Run.Target["api-url"] == "https://api.formepdf.com" {
+				gotCORS = true
+			}
+		case engine.ContractStripeEnvAlignment:
+			if b.Run.Target["deployment"] == "vercel:forme-web:production" && b.Run.Target["peer-deployment"] == "railway:forme/production/api" {
+				gotStripePair = true
+			}
+		case engine.ContractEmailSenderAlignment:
+			if b.Run.Target["deployment"] == "railway:forme/production/api" {
+				gotEmail = true
+			}
+		}
+	}
+
+	if !gotAPI {
+		t.Errorf("expected API_ENDPOINT_ALIGNMENT binding, got %+v", res.Bindings)
+	}
+	if !gotCORS {
+		t.Errorf("expected authoritative FRONTEND_API_CORS binding, got %+v", res.Bindings)
+	}
+	if !gotStripePair {
+		t.Errorf("expected linked STRIPE_ENVIRONMENT_ALIGNMENT binding, got %+v", res.Bindings)
+	}
+	if !gotEmail {
+		t.Errorf("expected EMAIL_SENDER_ALIGNMENT binding, got %+v", res.Bindings)
+	}
+}

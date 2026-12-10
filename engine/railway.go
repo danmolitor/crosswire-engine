@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -111,65 +112,292 @@ const railwayDomainsQuery = `query($projectId: String!, $environmentId: String!,
   }
 }`
 
-// ListRailwayCustomDomains queries Railway GraphQL v2 (read-only) across all
-// accessible workspaces, projects, environments, and services and returns every
-// configured custom domain with its required DNS records and certificate status.
+const railwayDeployDomainsQuery = `query($projectId: String!, $environmentId: String!, $serviceId: String!) {
+  domains(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId) {
+    customDomains {
+      domain
+    }
+    serviceDomains {
+      domain
+    }
+  }
+}`
+
+const railwayVariablesQuery = `query($projectId: String!, $environmentId: String!, $serviceId: String!) {
+  variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId)
+}`
+
+const railwayLatestDeployQuery = `query($projectId: String!, $environmentId: String!, $serviceId: String!) {
+  deployments(input: { projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId }, first: 1) {
+    edges {
+      node {
+        id
+        status
+        createdAt
+      }
+    }
+  }
+}`
+
+type railwayServiceKey struct {
+	projectID   string
+	projectName string
+	envID       string
+	envName     string
+	serviceID   string
+	serviceName string
+}
+
+func flattenRailwayServiceKeys(projects []railwayProjectNode) []railwayServiceKey {
+	var keys []railwayServiceKey
+	for _, proj := range projects {
+		for _, ee := range proj.Environments.Edges {
+			for _, se := range proj.Services.Edges {
+				keys = append(keys, railwayServiceKey{
+					projectID:   proj.ID,
+					projectName: proj.Name,
+					envID:       ee.Node.ID,
+					envName:     ee.Node.Name,
+					serviceID:   se.Node.ID,
+					serviceName: se.Node.Name,
+				})
+			}
+		}
+	}
+	return keys
+}
+
+// ListRailwayCustomDomains queries Railway GraphQL v2 (read-only) in parallel
+// across all accessible workspaces, projects, environments, and services and
+// returns every configured custom domain with its required DNS records and
+// certificate status.
 func ListRailwayCustomDomains(ctx context.Context, token string) ([]RailwayDomainState, error) {
 	projects, err := listRailwayProjects(ctx, token)
 	if err != nil {
 		return nil, err
 	}
+	keys := flattenRailwayServiceKeys(projects)
+	if len(keys) == 0 {
+		return nil, nil
+	}
 
-	var out []RailwayDomainState
-	for _, proj := range projects {
-		for _, ee := range proj.Environments.Edges {
-			env := ee.Node
-			for _, se := range proj.Services.Edges {
-				svc := se.Node
-				var domResp struct {
-					Domains struct {
-						CustomDomains []struct {
-							ID     string `json:"id"`
-							Domain string `json:"domain"`
-							Status struct {
-								CertificateStatus string             `json:"certificateStatus"`
-								DNSRecords        []RailwayDNSRecord `json:"dnsRecords"`
-							} `json:"status"`
-						} `json:"customDomains"`
-					} `json:"domains"`
-				}
-				vars := map[string]any{
-					"projectId":     proj.ID,
-					"environmentId": env.ID,
-					"serviceId":     svc.ID,
-				}
-				if err := railwayGraphQL(ctx, token, railwayDomainsQuery, vars, &domResp); err != nil {
-					// A service may not be deployed in every environment; skip non-auth errors per-service.
-					if strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
-						return nil, err
-					}
+	perKey := make([][]RailwayDomainState, len(keys))
+	errs := make([]error, len(keys))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, k := range keys {
+		wg.Add(1)
+		go func(idx int, k railwayServiceKey) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			var domResp struct {
+				Domains struct {
+					CustomDomains []struct {
+						ID     string `json:"id"`
+						Domain string `json:"domain"`
+						Status struct {
+							CertificateStatus string             `json:"certificateStatus"`
+							DNSRecords        []RailwayDNSRecord `json:"dnsRecords"`
+						} `json:"status"`
+					} `json:"customDomains"`
+				} `json:"domains"`
+			}
+			vars := map[string]any{
+				"projectId":     k.projectID,
+				"environmentId": k.envID,
+				"serviceId":     k.serviceID,
+			}
+			if err := railwayGraphQL(ctx, token, railwayDomainsQuery, vars, &domResp); err != nil {
+				errs[idx] = err
+				return
+			}
+			var found []RailwayDomainState
+			for _, cd := range domResp.Domains.CustomDomains {
+				dn := normalizeDomain(cd.Domain)
+				if dn == "" {
 					continue
 				}
-				for _, cd := range domResp.Domains.CustomDomains {
-					dn := normalizeDomain(cd.Domain)
-					if dn == "" {
-						continue
-					}
-					out = append(out, RailwayDomainState{
-						Domain:            dn,
-						Found:             true,
-						ID:                cd.ID,
-						ProjectName:       proj.Name,
-						EnvironmentName:   env.Name,
-						ServiceName:       svc.Name,
-						CertificateStatus: cd.Status.CertificateStatus,
-						DNSRecords:        cd.Status.DNSRecords,
-					})
+				found = append(found, RailwayDomainState{
+					Domain:            dn,
+					Found:             true,
+					ID:                cd.ID,
+					ProjectName:       k.projectName,
+					EnvironmentName:   k.envName,
+					ServiceName:       k.serviceName,
+					CertificateStatus: cd.Status.CertificateStatus,
+					DNSRecords:        cd.Status.DNSRecords,
+				})
+			}
+			perKey[idx] = found
+		}(i, k)
+	}
+	wg.Wait()
+
+	var out []RailwayDomainState
+	for i := range perKey {
+		if errs[i] != nil {
+			if strings.Contains(errs[i].Error(), "401") || strings.Contains(errs[i].Error(), "403") {
+				return nil, errs[i]
+			}
+			continue
+		}
+		out = append(out, perKey[i]...)
+	}
+	return out, nil
+}
+
+// ListRailwayDeployments reads custom domains, service variables, and latest
+// deployment metadata across Railway services (read-only, parallelized).
+// Raw environment variable values are classified immediately at this adapter
+// boundary via ClassifyEnvVars and never stored on DeploymentConfig.
+func ListRailwayDeployments(ctx context.Context, token string) ([]DeploymentConfig, error) {
+	projects, err := listRailwayProjects(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	keys := flattenRailwayServiceKeys(projects)
+	if len(keys) == 0 {
+		return nil, nil
+	}
+
+	results := make([]*DeploymentConfig, len(keys))
+	errs := make([]error, len(keys))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+
+	for i, k := range keys {
+		wg.Add(1)
+		go func(idx int, k railwayServiceKey) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			vars := map[string]any{
+				"projectId":     k.projectID,
+				"environmentId": k.envID,
+				"serviceId":     k.serviceID,
+			}
+
+			// 1. Custom and provider-assigned service domains (*.up.railway.app).
+			var domResp struct {
+				Domains struct {
+					CustomDomains []struct {
+						Domain string `json:"domain"`
+					} `json:"customDomains"`
+					ServiceDomains []struct {
+						Domain string `json:"domain"`
+					} `json:"serviceDomains"`
+				} `json:"domains"`
+			}
+			if err := railwayGraphQL(ctx, token, railwayDeployDomainsQuery, vars, &domResp); err != nil {
+				errs[idx] = err
+				return
+			}
+			var domains, serviceDomains []string
+			for _, cd := range domResp.Domains.CustomDomains {
+				if dn := normalizeDomain(cd.Domain); dn != "" {
+					domains = append(domains, dn)
 				}
 			}
+			for _, sd := range domResp.Domains.ServiceDomains {
+				if dn := normalizeDomain(sd.Domain); dn != "" {
+					serviceDomains = append(serviceDomains, dn)
+				}
+			}
+
+			// 2. Service variables (classified immediately in memory — raw secrets discarded).
+			var varResp struct {
+				Variables map[string]string `json:"variables"`
+			}
+			var rawVars []RawEnvVar
+			if err := railwayGraphQL(ctx, token, railwayVariablesQuery, vars, &varResp); err == nil {
+				rawVars = make([]RawEnvVar, 0, len(varResp.Variables))
+				for key, val := range varResp.Variables {
+					rawVars = append(rawVars, RawEnvVar{Key: key, Value: val})
+				}
+			} else if strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403") {
+				errs[idx] = err
+				return
+			}
+
+			// 3. Latest deployment metadata (best-effort).
+			var activeID string
+			var activeAt int64
+			var depResp struct {
+				Deployments struct {
+					Edges []struct {
+						Node struct {
+							ID        string `json:"id"`
+							Status    string `json:"status"`
+							CreatedAt string `json:"createdAt"`
+						} `json:"node"`
+					} `json:"edges"`
+				} `json:"deployments"`
+			}
+			if err := railwayGraphQL(ctx, token, railwayLatestDeployQuery, vars, &depResp); err == nil && len(depResp.Deployments.Edges) > 0 {
+				node := depResp.Deployments.Edges[0].Node
+				activeID = node.ID
+				if t, parseErr := parseRFC3339Millis(node.CreatedAt); parseErr == nil {
+					activeAt = t
+				}
+			}
+
+			classified := ClassifyEnvVars(rawVars, activeAt)
+			if len(domains) == 0 && len(serviceDomains) == 0 && len(classified.APIEndpoints) == 0 &&
+				len(classified.StripeKeys) == 0 && len(classified.EmailSenders) == 0 {
+				return
+			}
+
+			dc := DeploymentConfig{
+				ID:              fmt.Sprintf("railway:%s/%s/%s", k.projectName, k.envName, k.serviceName),
+				Provider:        "railway",
+				Project:         k.projectName,
+				Service:         k.serviceName,
+				Environment:     k.envName,
+				EnvClass:        ClassifyProviderEnv("railway", k.envName),
+				Domains:         domains,
+				ServiceDomains:  serviceDomains,
+				ConfigScope:     ConfigScopeProjectConfig,
+				ActiveDeployID:  activeID,
+				ActiveDeployAt:  activeAt,
+				EnvUpdatedAfter: classified.EnvUpdatedAfter,
+				APIEndpoints:    classified.APIEndpoints,
+				StripeKeys:      classified.StripeKeys,
+				EmailSenders:    classified.EmailSenders,
+				HiddenVarNames:  classified.HiddenVarNames,
+				Found:           true,
+			}
+			results[idx] = &dc
+		}(i, k)
+	}
+	wg.Wait()
+
+	var out []DeploymentConfig
+	for i := range results {
+		if errs[i] != nil {
+			if strings.Contains(errs[i].Error(), "401") || strings.Contains(errs[i].Error(), "403") {
+				return nil, errs[i]
+			}
+			continue
+		}
+		if results[i] != nil {
+			out = append(out, *results[i])
 		}
 	}
 	return out, nil
+}
+
+func parseRFC3339Millis(s string) (int64, error) {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, strings.TrimSpace(s))
+		if err != nil {
+			return 0, err
+		}
+	}
+	return t.UnixMilli(), nil
 }
 
 func listRailwayProjects(ctx context.Context, token string) ([]railwayProjectNode, error) {
@@ -266,7 +494,11 @@ func railwayGraphQL(ctx context.Context, token, query string, variables map[stri
 		return err
 	}
 	if len(envelope.Errors) > 0 {
-		return fmt.Errorf("Railway GraphQL: %s", envelope.Errors[0].Message)
+		msg := envelope.Errors[0].Message
+		if strings.Contains(strings.ToLower(msg), "not authorized") {
+			return fmt.Errorf("Railway GraphQL: %s (if using ~/.railway/config.json OAuth, run `railway whoami` to refresh or set RAILWAY_API_TOKEN)", msg)
+		}
+		return fmt.Errorf("Railway GraphQL: %s", msg)
 	}
 	if len(envelope.Data) == 0 {
 		return errors.New("Railway GraphQL returned empty data")

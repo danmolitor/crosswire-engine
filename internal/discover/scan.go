@@ -205,7 +205,7 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 		}()
 	}
 
-	// 6. Vercel custom domains (optional — runs when VERCEL_TOKEN is set).
+	// 6. Vercel custom domains + deployment identity/config metadata (optional).
 	if vercelToken != "" {
 		wg.Add(1)
 		go func() {
@@ -219,10 +219,19 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 			snap.VercelConfigured = true
 			snap.VercelDomains = doms
 			mu.Unlock()
+
+			deploys, depErr := engine.ListVercelDeployments(ctx, vercelToken, vercelTeam)
+			if depErr != nil {
+				addNote("vercel", "deployments", "could not read Vercel deployment config: "+depErr.Error())
+				return
+			}
+			mu.Lock()
+			snap.Deployments = append(snap.Deployments, deploys...)
+			mu.Unlock()
 		}()
 	}
 
-	// 7. Railway custom domains (optional — runs when RAILWAY_API_TOKEN/RAILWAY_TOKEN is set).
+	// 7. Railway custom domains + deployment identity/config metadata (optional).
 	if railwayToken != "" {
 		wg.Add(1)
 		go func() {
@@ -235,6 +244,15 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 			mu.Lock()
 			snap.RailwayConfigured = true
 			snap.RailwayDomains = doms
+			mu.Unlock()
+
+			deploys, depErr := engine.ListRailwayDeployments(ctx, railwayToken)
+			if depErr != nil {
+				addNote("railway", "deployments", "could not read Railway deployment config: "+depErr.Error())
+				return
+			}
+			mu.Lock()
+			snap.Deployments = append(snap.Deployments, deploys...)
 			mu.Unlock()
 		}()
 	}

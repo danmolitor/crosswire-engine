@@ -197,6 +197,16 @@ func verifyToolSchema() map[string]any {
 				"stripe_webhook":    strProp("Stripe webhook endpoint id (we_...) or URL for STRIPE_WEBHOOK_REACHABILITY."),
 				"vercel_domain":     strProp("Vercel custom domain for VERCEL_CLOUDFLARE_DNS."),
 				"railway_domain":    strProp("Railway custom domain for RAILWAY_CLOUDFLARE_DNS."),
+				"deployment":        strProp("Deployment identity (vercel:<project>:<target> or railway:<project>/<env>/<service>) for API_ENDPOINT_ALIGNMENT, STRIPE_ENVIRONMENT_ALIGNMENT, and EMAIL_SENDER_ALIGNMENT."),
+				"api_var":           strProp("Optional API URL env var name for API_ENDPOINT_ALIGNMENT."),
+				"target_deployment": strProp("Optional target backend deployment ID for API_ENDPOINT_ALIGNMENT."),
+				"peer_deployment":   strProp("Optional linked peer deployment ID for STRIPE_ENVIRONMENT_ALIGNMENT."),
+				"sender_domain":     strProp("Optional explicit email sender domain for EMAIL_SENDER_ALIGNMENT."),
+				"frontend_origin":   strProp("Frontend origin (https://...) for FRONTEND_API_CORS."),
+				"api_url":           strProp("API URL (https://...) for FRONTEND_API_CORS."),
+				"cors_method":       strProp("Optional HTTP method for FRONTEND_API_CORS preflight (default: POST)."),
+				"cors_headers":      strProp("Optional requested headers for FRONTEND_API_CORS preflight (default: authorization,content-type)."),
+				"cors_credentials":  strProp("Optional \"true\" to require Access-Control-Allow-Credentials: true for FRONTEND_API_CORS."),
 			},
 		},
 	}
@@ -299,8 +309,18 @@ func callVerify(raw json.RawMessage) map[string]any {
 		EmailDomain     string   `json:"email_domain"`
 		ResendDomain    string   `json:"resend_domain"`
 		StripeWebhook   string   `json:"stripe_webhook"`
-		VercelDomain    string   `json:"vercel_domain"`
-		RailwayDomain   string   `json:"railway_domain"`
+		VercelDomain     string   `json:"vercel_domain"`
+		RailwayDomain    string   `json:"railway_domain"`
+		Deployment       string   `json:"deployment"`
+		APIVar           string   `json:"api_var"`
+		TargetDeployment string   `json:"target_deployment"`
+		PeerDeployment   string   `json:"peer_deployment"`
+		SenderDomain     string   `json:"sender_domain"`
+		FrontendOrigin   string   `json:"frontend_origin"`
+		APIURL           string   `json:"api_url"`
+		CORSMethod       string   `json:"cors_method"`
+		CORSHeaders      string   `json:"cors_headers"`
+		CORSCredentials  string   `json:"cors_credentials"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -335,8 +355,18 @@ func callVerify(raw json.RawMessage) map[string]any {
 		EmailDomain:     args.EmailDomain,
 		ResendDomain:    args.ResendDomain,
 		StripeWebhook:   args.StripeWebhook,
-		VercelDomain:    args.VercelDomain,
-		RailwayDomain:   args.RailwayDomain,
+		VercelDomain:     args.VercelDomain,
+		RailwayDomain:    args.RailwayDomain,
+		Deployment:       args.Deployment,
+		APIVar:           args.APIVar,
+		TargetDeployment: args.TargetDeployment,
+		PeerDeployment:   args.PeerDeployment,
+		SenderDomain:     args.SenderDomain,
+		FrontendOrigin:   args.FrontendOrigin,
+		APIURL:           args.APIURL,
+		CORSMethod:       args.CORSMethod,
+		CORSHeaders:      args.CORSHeaders,
+		CORSCredentials:  args.CORSCredentials,
 	}
 
 	// Only auto-load ./crosswire.yaml when config_path is explicit OR no direct

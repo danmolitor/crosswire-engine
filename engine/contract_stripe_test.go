@@ -19,24 +19,41 @@ func TestJudgeStripeWebhook(t *testing.T) {
 	goodWH := StripeWebhookState{Found: true, ID: "we_123", URL: "https://api.example.com/webhooks/stripe", Status: "enabled"}
 	goodTLS := TLSProbeState{Host: "api.example.com", PeerCerts: []*x509.Certificate{validLeaf}, ObservedAt: now}
 
-	t.Run("enabled + valid TLS + 405 Method Not Allowed => PASS", func(t *testing.T) {
-		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, 405, nil, roots)
+	t.Run("enabled + valid TLS + HEAD 405 Method Not Allowed => PASS", func(t *testing.T) {
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, WebhookHTTPProbeState{HeadStatus: 405}, nil, roots)
 		if cr.Status != StatusPass {
 			t.Errorf("got %s/%s (%s), want PASS", cr.Status, cr.FailureMode, cr.Observed)
 		}
 	})
 
-	t.Run("enabled + valid TLS + 404 (Express POST-only) => PASS (no false positive)", func(t *testing.T) {
-		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, 404, nil, roots)
+	t.Run("enabled + valid TLS + HEAD 404 + OPTIONS 200 Allow: POST (Express POST-only) => PASS", func(t *testing.T) {
+		probe := WebhookHTTPProbeState{HeadStatus: 404, OptionsStatus: 200, OptionsAllow: "POST"}
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, probe, nil, roots)
 		if cr.Status != StatusPass {
-			t.Errorf("404 on HEAD must PASS (no Express false positive), got %s/%s", cr.Status, cr.FailureMode)
+			t.Errorf("Express POST-only route with Allow: POST must PASS, got %s/%s (%s)", cr.Status, cr.FailureMode, cr.Reason)
+		}
+	})
+
+	t.Run("enabled + valid TLS + HEAD 404 + OPTIONS 404 (nonexistent route) => FAIL webhook-route-not-found", func(t *testing.T) {
+		probe := WebhookHTTPProbeState{HeadStatus: 404, OptionsStatus: 404}
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, probe, nil, roots)
+		if cr.Status != StatusFail || cr.FailureMode != FailureWebhookRouteNotFound {
+			t.Errorf("got %s/%s, want FAIL/webhook-route-not-found", cr.Status, cr.FailureMode)
+		}
+	})
+
+	t.Run("enabled + valid TLS + HEAD 404 + OPTIONS 204 without Allow: POST (ambiguous CORS) => UNKNOWN", func(t *testing.T) {
+		probe := WebhookHTTPProbeState{HeadStatus: 404, OptionsStatus: 204}
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, probe, nil, roots)
+		if cr.Status != StatusUnknown {
+			t.Errorf("ambiguous HEAD 404 + OPTIONS 204 without Allow: POST must be UNKNOWN (never false PASS), got %s/%s", cr.Status, cr.FailureMode)
 		}
 	})
 
 	t.Run("disabled webhook => FAIL webhook-disabled", func(t *testing.T) {
 		disabled := goodWH
 		disabled.Status = "disabled"
-		cr := judgeStripeWebhook("we_123", 14, disabled, nil, TLSProbeState{}, nil, 0, nil, roots)
+		cr := judgeStripeWebhook("we_123", 14, disabled, nil, TLSProbeState{}, nil, WebhookHTTPProbeState{}, nil, roots)
 		if cr.Status != StatusFail || cr.FailureMode != FailureWebhookDisabled {
 			t.Errorf("got %s/%s, want FAIL/webhook-disabled", cr.Status, cr.FailureMode)
 		}
@@ -45,7 +62,7 @@ func TestJudgeStripeWebhook(t *testing.T) {
 	t.Run("http URL => FAIL insecure-url", func(t *testing.T) {
 		insec := goodWH
 		insec.URL = "http://api.example.com/webhooks/stripe"
-		cr := judgeStripeWebhook("we_123", 14, insec, nil, TLSProbeState{}, nil, 0, nil, roots)
+		cr := judgeStripeWebhook("we_123", 14, insec, nil, TLSProbeState{}, nil, WebhookHTTPProbeState{}, nil, roots)
 		if cr.Status != StatusFail || cr.FailureMode != FailureInsecureURL {
 			t.Errorf("got %s/%s, want FAIL/insecure-url", cr.Status, cr.FailureMode)
 		}
@@ -53,27 +70,27 @@ func TestJudgeStripeWebhook(t *testing.T) {
 
 	t.Run("expired TLS cert => FAIL cert-expired", func(t *testing.T) {
 		badTLS := TLSProbeState{Host: "api.example.com", PeerCerts: []*x509.Certificate{expiredLeaf}, ObservedAt: now}
-		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, badTLS, nil, 200, nil, roots)
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, badTLS, nil, WebhookHTTPProbeState{HeadStatus: 200}, nil, roots)
 		if cr.Status != StatusFail || cr.FailureMode != FailureCertExpired {
 			t.Errorf("got %s/%s, want FAIL/cert-expired", cr.Status, cr.FailureMode)
 		}
 	})
 
 	t.Run("HTTP 522 Cloudflare origin error => FAIL endpoint-5xx", func(t *testing.T) {
-		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, 522, nil, roots)
+		cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, WebhookHTTPProbeState{HeadStatus: 522}, nil, roots)
 		if cr.Status != StatusFail || cr.FailureMode != FailureEndpoint5xx {
 			t.Errorf("got %s/%s, want FAIL/endpoint-5xx", cr.Status, cr.FailureMode)
 		}
 	})
 
 	t.Run("network/API errors => UNKNOWN", func(t *testing.T) {
-		if cr := judgeStripeWebhook("we_123", 14, StripeWebhookState{}, errors.New("401"), TLSProbeState{}, nil, 0, nil, roots); cr.Status != StatusUnknown {
+		if cr := judgeStripeWebhook("we_123", 14, StripeWebhookState{}, errors.New("401"), TLSProbeState{}, nil, WebhookHTTPProbeState{}, nil, roots); cr.Status != StatusUnknown {
 			t.Errorf("stripe error must be UNKNOWN, got %+v", cr)
 		}
-		if cr := judgeStripeWebhook("we_123", 14, goodWH, nil, TLSProbeState{}, errors.New("dial timeout"), 0, nil, roots); cr.Status != StatusUnknown {
+		if cr := judgeStripeWebhook("we_123", 14, goodWH, nil, TLSProbeState{}, errors.New("dial timeout"), WebhookHTTPProbeState{}, nil, roots); cr.Status != StatusUnknown {
 			t.Errorf("tls dial error must be UNKNOWN, got %+v", cr)
 		}
-		if cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, 0, errors.New("eof"), roots); cr.Status != StatusUnknown {
+		if cr := judgeStripeWebhook("we_123", 14, goodWH, nil, goodTLS, nil, WebhookHTTPProbeState{}, errors.New("eof"), roots); cr.Status != StatusUnknown {
 			t.Errorf("head error must be UNKNOWN, got %+v", cr)
 		}
 	})

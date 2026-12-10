@@ -44,9 +44,30 @@ type vercelProjectsResp struct {
 
 type vercelProjectDomainsResp struct {
 	Domains []struct {
-		Name     string `json:"name"`
-		Verified bool   `json:"verified"`
+		Name      string `json:"name"`
+		Verified  bool   `json:"verified"`
+		GitBranch string `json:"gitBranch"`
 	} `json:"domains"`
+}
+
+type vercelProjectEnvsResp struct {
+	Envs []struct {
+		Key       string   `json:"key"`
+		Value     string   `json:"value"`
+		Type      string   `json:"type"`   // "plain", "encrypted", "sensitive", "system"
+		Target    []string `json:"target"` // ["production"], ["preview"], ["development"]
+		UpdatedAt int64    `json:"updatedAt"`
+	} `json:"envs"`
+}
+
+type vercelDeploymentsResp struct {
+	Deployments []struct {
+		UID     string `json:"uid"`
+		URL     string `json:"url"`
+		Created int64  `json:"created"`
+		Ready   int64  `json:"ready"`
+		Target  string `json:"target"`
+	} `json:"deployments"`
 }
 
 type vercelDomainConfigResp struct {
@@ -108,6 +129,191 @@ func ListVercelCustomDomains(ctx context.Context, token, teamID string) ([]Verce
 		until = pr.Pagination.Next
 	}
 	return all, nil
+}
+
+// ListVercelDeployments reads projects, custom domains, project environment
+// metadata, and latest READY deployment timestamps from Vercel (read-only).
+// Raw environment values are classified immediately at this adapter boundary
+// via ClassifyEnvVars and never stored on DeploymentConfig.
+func ListVercelDeployments(ctx context.Context, token, teamID string) ([]DeploymentConfig, error) {
+	type projectInfo struct {
+		ID   string
+		Name string
+	}
+	var projects []projectInfo
+	var until *int64
+	for page := 0; page < 20; page++ {
+		q := url.Values{"limit": {"100"}}
+		if teamID != "" {
+			q.Set("teamId", teamID)
+		}
+		if until != nil {
+			q.Set("until", fmt.Sprintf("%d", *until))
+		}
+		var pr vercelProjectsResp
+		if err := vercelGet(ctx, token, vercelAPIBase+"/v9/projects?"+q.Encode(), &pr); err != nil {
+			return nil, err
+		}
+		for _, proj := range pr.Projects {
+			projects = append(projects, projectInfo{ID: proj.ID, Name: proj.Name})
+		}
+		if pr.Pagination.Next == nil || len(pr.Projects) == 0 {
+			break
+		}
+		until = pr.Pagination.Next
+	}
+	if len(projects) == 0 {
+		return nil, nil
+	}
+
+	results := make([][]DeploymentConfig, len(projects))
+	errs := make([]error, len(projects))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i, proj := range projects {
+		wg.Add(1)
+		go func(idx int, id, name string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ds, err := readVercelProjectDeployments(ctx, token, teamID, id, name)
+			results[idx] = ds
+			errs[idx] = err
+		}(i, proj.ID, proj.Name)
+	}
+	wg.Wait()
+
+	var all []DeploymentConfig
+	for i := range results {
+		if errs[i] != nil {
+			if strings.Contains(errs[i].Error(), "401") || strings.Contains(errs[i].Error(), "403") {
+				return nil, errs[i]
+			}
+			continue
+		}
+		all = append(all, results[i]...)
+	}
+	return all, nil
+}
+
+func readVercelProjectDeployments(ctx context.Context, token, teamID, projectID, projectName string) ([]DeploymentConfig, error) {
+	q := url.Values{"limit": {"100"}}
+	if teamID != "" {
+		q.Set("teamId", teamID)
+	}
+
+	// 1. Custom domains bound to production (no gitBranch) vs preview (gitBranch set).
+	var dr vercelProjectDomainsResp
+	du := fmt.Sprintf("%s/v9/projects/%s/domains?%s", vercelAPIBase, url.PathEscape(projectID), q.Encode())
+	if err := vercelGet(ctx, token, du, &dr); err != nil {
+		return nil, err
+	}
+	prodDomains := []string{}
+	previewDomains := []string{}
+	for _, d := range dr.Domains {
+		dn := normalizeDomain(d.Name)
+		if dn == "" || strings.HasSuffix(dn, ".vercel.app") {
+			continue
+		}
+		if strings.TrimSpace(d.GitBranch) == "" {
+			prodDomains = append(prodDomains, dn)
+		} else {
+			previewDomains = append(previewDomains, dn)
+		}
+	}
+
+	// 2. Project env vars — request decrypt=true so encrypted vars can be
+	// classified in memory (sensitive vars are never returned by Vercel).
+	// If decrypt=true is rejected on a narrower token, fall back to undecrypted.
+	envQ := url.Values{"decrypt": {"true"}}
+	if teamID != "" {
+		envQ.Set("teamId", teamID)
+	}
+	var er vercelProjectEnvsResp
+	eu := fmt.Sprintf("%s/v9/projects/%s/env?%s", vercelAPIBase, url.PathEscape(projectID), envQ.Encode())
+	if err := vercelGet(ctx, token, eu, &er); err != nil {
+		plainQ := url.Values{}
+		if teamID != "" {
+			plainQ.Set("teamId", teamID)
+		}
+		pu := fmt.Sprintf("%s/v9/projects/%s/env", vercelAPIBase, url.PathEscape(projectID))
+		if enc := plainQ.Encode(); enc != "" {
+			pu += "?" + enc
+		}
+		if err2 := vercelGet(ctx, token, pu, &er); err2 != nil {
+			// Still emit domain-only deployment metadata if env read isn't permitted.
+			er = vercelProjectEnvsResp{}
+		}
+	}
+
+	rawByTarget := map[string][]RawEnvVar{}
+	for _, ev := range er.Envs {
+		hidden := strings.EqualFold(ev.Type, "sensitive") ||
+			(strings.EqualFold(ev.Type, "encrypted") && strings.TrimSpace(ev.Value) == "")
+		rv := RawEnvVar{
+			Key:       ev.Key,
+			Value:     ev.Value,
+			Hidden:    hidden,
+			UpdatedAt: ev.UpdatedAt,
+		}
+		for _, t := range ev.Target {
+			tl := strings.ToLower(strings.TrimSpace(t))
+			if tl == "production" || tl == "preview" {
+				rawByTarget[tl] = append(rawByTarget[tl], rv)
+			}
+		}
+	}
+
+	buildTarget := func(target string, domains []string) (DeploymentConfig, bool) {
+		rawVars := rawByTarget[target]
+		if len(domains) == 0 && len(rawVars) == 0 {
+			return DeploymentConfig{}, false
+		}
+		// 3. Latest READY deployment for freshness comparison (best-effort).
+		var activeID string
+		var activeAt int64
+		depQ := url.Values{"projectId": {projectID}, "target": {target}, "state": {"READY"}, "limit": {"1"}}
+		if teamID != "" {
+			depQ.Set("teamId", teamID)
+		}
+		var depResp vercelDeploymentsResp
+		if err := vercelGet(ctx, token, vercelAPIBase+"/v6/deployments?"+depQ.Encode(), &depResp); err == nil && len(depResp.Deployments) > 0 {
+			activeID = depResp.Deployments[0].UID
+			activeAt = depResp.Deployments[0].Ready
+			if activeAt == 0 {
+				activeAt = depResp.Deployments[0].Created
+			}
+		}
+
+		// Classify at adapter boundary; rawVars are discarded immediately after.
+		classified := ClassifyEnvVars(rawVars, activeAt)
+		return DeploymentConfig{
+			ID:              fmt.Sprintf("vercel:%s:%s", projectName, target),
+			Provider:        "vercel",
+			Project:         projectName,
+			Environment:     target,
+			EnvClass:        ClassifyProviderEnv("vercel", target),
+			Domains:         domains,
+			ConfigScope:     ConfigScopeProjectConfig,
+			ActiveDeployID:  activeID,
+			ActiveDeployAt:  activeAt,
+			EnvUpdatedAfter: classified.EnvUpdatedAfter,
+			APIEndpoints:    classified.APIEndpoints,
+			StripeKeys:      classified.StripeKeys,
+			EmailSenders:    classified.EmailSenders,
+			HiddenVarNames:  classified.HiddenVarNames,
+			Found:           true,
+		}, true
+	}
+
+	var out []DeploymentConfig
+	if dc, ok := buildTarget("production", prodDomains); ok {
+		out = append(out, dc)
+	}
+	if dc, ok := buildTarget("preview", previewDomains); ok {
+		out = append(out, dc)
+	}
+	return out, nil
 }
 
 // ReadVercelDomainConfig enriches a Vercel custom domain with GET

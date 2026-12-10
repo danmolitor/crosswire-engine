@@ -68,6 +68,7 @@ type Snapshot struct {
 	StripeWebhooks    []engine.StripeWebhookState
 	VercelDomains     []engine.VercelDomainState
 	RailwayDomains    []engine.RailwayDomainState
+	Deployments       []engine.DeploymentConfig
 	Workflows         []engine.WorkflowOIDCState
 	ScanNotes         []CoverageGap
 }
@@ -685,6 +686,193 @@ func Derive(snap Snapshot) Result {
 		}
 	}
 
+	// 8b. Deployment identity & functional Level 3 relationships:
+	//     - API_ENDPOINT_ALIGNMENT (authoritative env var -> backend deployment env)
+	//     - FRONTEND_API_CORS (authoritatively derived from frontend's API URL var, never guessed)
+	//     - STRIPE_ENVIRONMENT_ALIGNMENT (deployment & linked frontend<->backend Stripe mode)
+	//     - EMAIL_SENDER_ALIGNMENT (deployment sender domain <-> Resend verified domain)
+	deploys := append([]engine.DeploymentConfig(nil), snap.Deployments...)
+	sort.Slice(deploys, func(i, j int) bool { return deploys[i].ID < deploys[j].ID })
+
+	deployByDomain := map[string]engine.DeploymentConfig{}
+	for _, d := range deploys {
+		for _, dom := range d.Domains {
+			dn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom), "."))
+			if dn != "" {
+				deployByDomain[dn] = d
+			}
+		}
+		for _, dom := range d.ServiceDomains {
+			dn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom), "."))
+			if dn != "" {
+				deployByDomain[dn] = d
+			}
+		}
+	}
+
+	deployCfgSeen := map[string]bool{}
+	addDeployCfg := func(id string) {
+		if id != "" && !deployCfgSeen[id] {
+			deployCfgSeen[id] = true
+			env.Deployments = append(env.Deployments, id)
+		}
+	}
+
+	stripeCovered := map[string]bool{}
+	corsSeen := map[string]bool{}
+	hasHTTPProbe := false
+
+	for _, d := range deploys {
+		// API_ENDPOINT_ALIGNMENT + authoritative FRONTEND_API_CORS + linked Stripe pairs.
+		for _, ep := range d.APIEndpoints {
+			peer, hasPeer := deployByDomain[ep.Host]
+
+			t := engine.Target{
+				"deployment": d.ID,
+				"api-var":    ep.VarName,
+			}
+			basis := fmt.Sprintf("deployment %s (%s) configures %s=%s", d.ID, d.EnvClass, ep.VarName, ep.URL)
+			subject := fmt.Sprintf("%s (%s → %s)", d.ID, ep.VarName, ep.Host)
+			if hasPeer {
+				t["target-deployment"] = peer.ID
+				basis = fmt.Sprintf("deployment %s (%s) configures %s=%s matching %s (%s)", d.ID, d.EnvClass, ep.VarName, ep.URL, peer.ID, peer.EnvClass)
+				subject = fmt.Sprintf("%s → %s", d.ID, peer.ID)
+			}
+			addDeployCfg(d.ID)
+			res.Bindings = append(res.Bindings, Binding{
+				Contract:   engine.ContractAPIEndpointAlignment,
+				Provenance: ProvenanceConfirmed,
+				Basis:      basis,
+				Subject:    subject,
+				Run: engine.TargetRun{
+					Env:       envName,
+					Target:    t,
+					Contracts: []string{engine.ContractAPIEndpointAlignment},
+				},
+			})
+
+			// Authoritative FRONTEND_API_CORS: only when this deployment has bound
+			// custom domain(s) and points at a remote cross-origin API URL.
+			if ep.Scheme == "https" || ep.Scheme == "http" {
+				if ep.Host != "" && ep.Host != "localhost" && ep.Host != "127.0.0.1" && ep.Host != "::1" && !strings.HasSuffix(ep.Host, ".local") {
+					for _, dom := range d.Domains {
+						dn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom), "."))
+						if dn == "" || dn == ep.Host {
+							continue // same-origin does not trigger browser CORS
+						}
+						origin := "https://" + dn
+						ck := origin + "|" + ep.URL
+						if corsSeen[ck] {
+							continue
+						}
+						corsSeen[ck] = true
+						hasHTTPProbe = true
+						ct := engine.Target{
+							"frontend-origin":     origin,
+							"api-url":             ep.URL,
+							"frontend-deployment": d.ID,
+						}
+						if hasPeer {
+							ct["api-deployment"] = peer.ID
+						}
+						env.CORSEndpoints = append(env.CORSEndpoints, config.CORSTarget{
+							FrontendOrigin: origin,
+							APIURL:         ep.URL,
+						})
+						res.Bindings = append(res.Bindings, Binding{
+							Contract:   engine.ContractFrontendAPICORS,
+							Provenance: ProvenanceConfirmed,
+							Basis:      fmt.Sprintf("deployment %s serves %s and configures %s=%s", d.ID, origin, ep.VarName, ep.URL),
+							Subject:    fmt.Sprintf("%s → %s", origin, ep.URL),
+							Run: engine.TargetRun{
+								Env:       envName,
+								Target:    ct,
+								Contracts: []string{engine.ContractFrontendAPICORS},
+							},
+						})
+					}
+				}
+			}
+
+			// Linked frontend <-> backend Stripe mode alignment when both configure Stripe keys.
+			if hasPeer && len(d.StripeKeys) > 0 && len(peer.StripeKeys) > 0 && d.ID != peer.ID {
+				pairKey := d.ID + "|" + peer.ID
+				if !stripeCovered[pairKey] {
+					stripeCovered[pairKey] = true
+					stripeCovered[d.ID] = true
+					stripeCovered[peer.ID] = true
+					addDeployCfg(d.ID)
+					addDeployCfg(peer.ID)
+					res.Bindings = append(res.Bindings, Binding{
+						Contract:   engine.ContractStripeEnvAlignment,
+						Provenance: ProvenanceConfirmed,
+						Basis:      fmt.Sprintf("linked deployments %s and %s both configure Stripe keys", d.ID, peer.ID),
+						Subject:    fmt.Sprintf("%s ↔ %s", d.ID, peer.ID),
+						Run: engine.TargetRun{
+							Env: envName,
+							Target: engine.Target{
+								"deployment":      d.ID,
+								"peer-deployment": peer.ID,
+							},
+							Contracts: []string{engine.ContractStripeEnvAlignment},
+						},
+					})
+				}
+			}
+		}
+
+		// Standalone STRIPE_ENVIRONMENT_ALIGNMENT for deployments with Stripe keys.
+		if len(d.StripeKeys) > 0 && !stripeCovered[d.ID] {
+			stripeCovered[d.ID] = true
+			addDeployCfg(d.ID)
+			res.Bindings = append(res.Bindings, Binding{
+				Contract:   engine.ContractStripeEnvAlignment,
+				Provenance: ProvenanceConfirmed,
+				Basis:      fmt.Sprintf("deployment %s (%s) configures %d Stripe key variable(s)", d.ID, d.EnvClass, len(d.StripeKeys)),
+				Subject:    d.ID,
+				Run: engine.TargetRun{
+					Env:       envName,
+					Target:    engine.Target{"deployment": d.ID},
+					Contracts: []string{engine.ContractStripeEnvAlignment},
+				},
+			})
+		}
+
+		// EMAIL_SENDER_ALIGNMENT when deployment configures sender env var(s).
+		if len(d.EmailSenders) > 0 {
+			if snap.ResendConfigured {
+				addDeployCfg(d.ID)
+				var doms []string
+				for _, s := range d.EmailSenders {
+					doms = append(doms, s.Domain)
+				}
+				res.Bindings = append(res.Bindings, Binding{
+					Contract:   engine.ContractEmailSenderAlignment,
+					Provenance: ProvenanceConfirmed,
+					Basis:      fmt.Sprintf("deployment %s configures email sender domain(s) [%s]", d.ID, strings.Join(doms, ", ")),
+					Subject:    fmt.Sprintf("%s (%s)", d.ID, strings.Join(doms, ", ")),
+					Run: engine.TargetRun{
+						Env:       envName,
+						Target:    engine.Target{"deployment": d.ID},
+						Contracts: []string{engine.ContractEmailSenderAlignment},
+					},
+				})
+			} else {
+				res.Gaps = append(res.Gaps, CoverageGap{
+					Area:   "EMAIL_SENDER_ALIGNMENT",
+					Item:   d.ID,
+					Reason: "configures email sender variable(s), but RESEND_API_KEY is not set",
+				})
+			}
+		}
+	}
+	if len(deploys) > 0 {
+		res.ProvidersScanned = append(res.ProvidersScanned, "deployments")
+	}
+	if hasHTTPProbe {
+		res.ProvidersScanned = append(res.ProvidersScanned, "http")
+	}
+
 	// 9. Explicit coverage notes for resources seen that require call-time intent.
 	if snap.EC2Count > 0 {
 		res.Gaps = append(res.Gaps, CoverageGap{
@@ -706,7 +894,8 @@ func Derive(snap Snapshot) Result {
 		len(env.CognitoPools) > 0 || len(env.IAMRoles) > 0 || len(env.TLSHosts) > 0 ||
 		len(env.DNSZones) > 0 || len(env.EmailDomains) > 0 ||
 		len(env.ResendDomains) > 0 || len(env.StripeWebhooks) > 0 ||
-		len(env.VercelDomains) > 0 || len(env.RailwayDomains) > 0 {
+		len(env.VercelDomains) > 0 || len(env.RailwayDomains) > 0 ||
+		len(env.Deployments) > 0 || len(env.CORSEndpoints) > 0 {
 		res.Config.Environments[envName] = env
 	}
 

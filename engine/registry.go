@@ -44,6 +44,10 @@ func init() {
 		stripeWebhookContract{},
 		vercelDNSContract{},
 		railwayDNSContract{},
+		apiEndpointAlignmentContract{},
+		frontendAPICORSContract{},
+		stripeEnvAlignmentContract{},
+		emailSenderAlignmentContract{},
 	)
 }
 

@@ -182,17 +182,21 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 
 ---
 
-## Contracts (17 implemented)
+## Contracts (21 implemented)
 
 | Contract | Kind | Method | Providers | Target keys | Failure modes |
 |---|---|---|---|---|---|
+| `API_ENDPOINT_ALIGNMENT` | Relational | API | Deployments (Vercel/Railway) ↔ TLS | `deployment` (+ `api-var`, `target-deployment`) | `local-target-in-prod` · `insecure-api-url` · `cross-env-target` + TLS failure modes |
+| `FRONTEND_API_CORS` | Behavioral | Probe | HTTP `OPTIONS` preflight | `frontend-origin` + `api-url` (+ `cors-method`, `cors-headers`, `cors-credentials`) | `cors-origin-rejected` · `cors-origin-mismatch` · `cors-wildcard-with-creds` · `cors-credentials-not-allowed` · `cors-method-not-allowed` · `cors-headers-not-allowed` · `endpoint-5xx` |
+| `STRIPE_ENVIRONMENT_ALIGNMENT` | Relational | API | Deployments (Vercel/Railway) | `deployment` (+ `peer-deployment`) | `test-key-in-production` · `live-key-in-nonprod` · `stripe-mode-mismatch` *(prefix-only in-memory classification; raw secrets never leave adapter)* |
+| `EMAIL_SENDER_ALIGNMENT` | Relational | API | Deployments ↔ Resend | `deployment` (+ `sender-domain`) | `sender-domain-not-in-resend` · `sender-domain-unverified` |
 | `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` · `caa-blocked` *(issuance, renewal & CAA)* |
 | `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
 | `CLOUDFLARE_ALB_ORIGIN` | Relational | API | Cloudflare ↔ AWS ALB | `cf-record` + `alb` | `missing` · `wrong-origin` · `alb-not-active` *(absent ALB yields UNKNOWN)* |
 | `RESEND_DNS_VERIFICATION` | Relational | API | Resend ↔ Cloudflare | `resend-domain` | `missing` · `proxied` · `mismatch` · `not-verified` |
 | `VERCEL_CLOUDFLARE_DNS` | Relational | API | Vercel ↔ Cloudflare | `vercel-domain` | `missing` · `proxied` · `wrong-target` · `not-verified` |
 | `RAILWAY_CLOUDFLARE_DNS` | Relational | API | Railway ↔ Cloudflare | `railway-domain` | `missing` · `proxied` · `mismatch` · `not-verified` |
-| `STRIPE_WEBHOOK_REACHABILITY` | Relational | Probe | Stripe ↔ HTTPS/TLS | `stripe-webhook` (+ `tls-min-days`✳) | `webhook-disabled` · `insecure-url` · `endpoint-5xx` + TLS failure modes |
+| `STRIPE_WEBHOOK_REACHABILITY` | Relational | Probe | Stripe ↔ HTTPS/TLS | `stripe-webhook` (+ `tls-min-days`✳) | `webhook-disabled` · `insecure-url` · `endpoint-5xx` · `webhook-route-not-found` + TLS failure modes *(ambiguous HEAD 404 + OPTIONS without Allow: POST yields UNKNOWN)* |
 | `DNS_DELEGATION_HEALTH` | Relational | API | Cloudflare ↔ Public DNS | `dns-zone` | `missing-ns` · `ns-mismatch` · `zone-not-active` |
 | `EMAIL_AUTH_DNS` | Relational | API | Cloudflare DNS (MX/SPF/DMARC) | `email-domain` | `duplicate-spf` · `duplicate-dmarc` · `permissive-spf` · `missing-spf` · `missing-dmarc` · `invalid-dmarc` |
 | `ALB_ROUTES_TO_TG` | Relational | API | AWS (ALB ↔ TG) | `alb` + `target-group`✳ | `no-rule-match` · `wrong-target-group` |
@@ -205,7 +209,7 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 | `SSM_PARAMETER` | Assertion | API | AWS | `ssm-param` + `expect-value`✳ | `missing-parameter` · `value-mismatch` *(values always redacted)* |
 
 Environment variables automatically picked up by `crosswire discover` and `crosswire verify` (all read-only):
-`~/.aws` (`AWS_PROFILE`, `AWS_REGION`), `CLOUDFLARE_API_TOKEN`, `RESEND_API_KEY`, `STRIPE_API_KEY`, `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`), `RAILWAY_API_TOKEN` (or `RAILWAY_TOKEN`).
+`~/.aws` (`AWS_PROFILE`, `AWS_REGION`), `CLOUDFLARE_API_TOKEN`, `RESEND_API_KEY`, `STRIPE_API_KEY`, `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`; falls back to local `vercel login`), `RAILWAY_API_TOKEN` / `RAILWAY_TOKEN` (falls back to local `railway login`).
 
 ✳ = call-time flag, intentionally absent from `crosswire.yaml`.
 

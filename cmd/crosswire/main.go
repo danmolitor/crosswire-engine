@@ -135,6 +135,16 @@ func runVerifyCLI(args []string) {
 	stripeWebhook := fs.String("stripe-webhook", "", "Stripe webhook id (we_...) or URL for STRIPE_WEBHOOK_REACHABILITY (or config)")
 	vercelDomain := fs.String("vercel-domain", "", "Vercel custom domain for VERCEL_CLOUDFLARE_DNS (or config)")
 	railwayDomain := fs.String("railway-domain", "", "Railway custom domain for RAILWAY_CLOUDFLARE_DNS (or config)")
+	deployment := fs.String("deployment", "", "Deployment identity (vercel:<project>:<target> or railway:<project>/<env>/<service>)")
+	apiVar := fs.String("api-var", "", "Optional API URL env var name for API_ENDPOINT_ALIGNMENT")
+	targetDeployment := fs.String("target-deployment", "", "Optional target backend deployment ID for API_ENDPOINT_ALIGNMENT")
+	peerDeployment := fs.String("peer-deployment", "", "Optional linked peer deployment ID for STRIPE_ENVIRONMENT_ALIGNMENT")
+	senderDomain := fs.String("sender-domain", "", "Optional explicit email sender domain for EMAIL_SENDER_ALIGNMENT")
+	frontendOrigin := fs.String("frontend-origin", "", "Frontend origin (https://...) for FRONTEND_API_CORS")
+	apiURL := fs.String("api-url", "", "API URL (https://...) for FRONTEND_API_CORS")
+	corsMethod := fs.String("cors-method", "", "HTTP method for FRONTEND_API_CORS preflight (default: POST)")
+	corsHeaders := fs.String("cors-headers", "", "Comma-separated headers for FRONTEND_API_CORS preflight (default: authorization,content-type)")
+	corsCredentials := fs.String("cors-credentials", "", "Require Access-Control-Allow-Credentials: true (true|false)")
 
 	// Call-time asserted-value / counterpart flags — never stored in config.
 	targetGroup := fs.String("target-group", "", "ALB_ROUTES_TO_TG: intended target group (call-time flag)")
@@ -177,8 +187,18 @@ func runVerifyCLI(args []string) {
 		EmailDomain:     *emailDomain,
 		ResendDomain:    *resendDomain,
 		StripeWebhook:   *stripeWebhook,
-		VercelDomain:    *vercelDomain,
-		RailwayDomain:   *railwayDomain,
+		VercelDomain:     *vercelDomain,
+		RailwayDomain:    *railwayDomain,
+		Deployment:       *deployment,
+		APIVar:           *apiVar,
+		TargetDeployment: *targetDeployment,
+		PeerDeployment:   *peerDeployment,
+		SenderDomain:     *senderDomain,
+		FrontendOrigin:   *frontendOrigin,
+		APIURL:           *apiURL,
+		CORSMethod:       *corsMethod,
+		CORSHeaders:      *corsHeaders,
+		CORSCredentials:  *corsCredentials,
 		TargetGroup:     *targetGroup,
 		InstanceProfile: *instProfile,
 		ExpectPorts:     *expectPorts,

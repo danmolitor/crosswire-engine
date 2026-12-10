@@ -108,9 +108,32 @@ const (
 	FailureNotVerified FailureMode = "not-verified" // DNS matches, yet provider still reports unverified/misconfigured
 
 	// STRIPE_WEBHOOK_REACHABILITY modes (TLS failure modes shared with TLS_LIVE_PRESENTATION).
-	FailureWebhookDisabled FailureMode = "webhook-disabled" // Stripe endpoint status is disabled
-	FailureInsecureURL     FailureMode = "insecure-url"     // webhook URL does not use https://
-	FailureEndpoint5xx     FailureMode = "endpoint-5xx"     // live HEAD probe returned HTTP 5xx (origin/gateway down)
+	FailureWebhookDisabled      FailureMode = "webhook-disabled"        // Stripe endpoint status is disabled
+	FailureInsecureURL          FailureMode = "insecure-url"            // webhook URL does not use https://
+	FailureEndpoint5xx          FailureMode = "endpoint-5xx"            // live HTTP probe returned HTTP 5xx (origin/gateway down)
+	FailureWebhookRouteNotFound FailureMode = "webhook-route-not-found" // both HEAD and OPTIONS returned 404 (no handler at path)
+
+	// API_ENDPOINT_ALIGNMENT modes (TLS failure modes shared with TLS_LIVE_PRESENTATION).
+	FailureLocalTargetInProd FailureMode = "local-target-in-prod" // production deployment points API URL at localhost/loopback/.local
+	FailureInsecureAPIURL    FailureMode = "insecure-api-url"     // production deployment uses http:// API URL
+	FailureCrossEnvTarget    FailureMode = "cross-env-target"     // deployment points at a backend in a different authoritative environment class
+
+	// FRONTEND_API_CORS modes (endpoint-5xx shared with STRIPE_WEBHOOK_REACHABILITY).
+	FailureCORSOriginRejected       FailureMode = "cors-origin-rejected"         // preflight omitted Access-Control-Allow-Origin
+	FailureCORSOriginMismatch       FailureMode = "cors-origin-mismatch"         // Access-Control-Allow-Origin authorizes a different origin
+	FailureCORSWildcardWithCreds    FailureMode = "cors-wildcard-with-creds"     // ACAO: * combined with ACAC: true (rejected by browsers)
+	FailureCORSCredentialsDenied    FailureMode = "cors-credentials-not-allowed" // credentials required but ACAC != true
+	FailureCORSMethodNotAllowed     FailureMode = "cors-method-not-allowed"      // requested method absent from Access-Control-Allow-Methods
+	FailureCORSHeadersNotAllowed    FailureMode = "cors-headers-not-allowed"     // requested headers absent from Access-Control-Allow-Headers
+
+	// STRIPE_ENVIRONMENT_ALIGNMENT modes.
+	FailureTestKeyInProd     FailureMode = "test-key-in-production" // production deployment configured with Stripe test key (pk_test_/sk_test_/rk_test_)
+	FailureLiveKeyInNonProd  FailureMode = "live-key-in-nonprod"    // staging/dev deployment configured with Stripe live key (pk_live_/sk_live_/rk_live_)
+	FailureStripeModeMismatch FailureMode = "stripe-mode-mismatch"  // mixed live/test Stripe keys within a deployment or across linked frontend/backend
+
+	// EMAIL_SENDER_ALIGNMENT modes.
+	FailureSenderDomainNotInResend FailureMode = "sender-domain-not-in-resend" // configured sender domain is not registered in Resend
+	FailureSenderDomainUnverified  FailureMode = "sender-domain-unverified"    // configured sender domain exists in Resend but status != verified
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

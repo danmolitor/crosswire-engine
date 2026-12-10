@@ -175,7 +175,7 @@ func printDiscoverOutput(w io.Writer, disc discover.Result, verified bool, rep e
 	} else if !verified {
 		for _, b := range disc.Bindings {
 			provTag := fmt.Sprintf("[%s]", b.Provenance)
-			fmt.Fprintf(w, "  • %-26s %-11s %s\n", b.Contract, provTag, b.Subject)
+			fmt.Fprintf(w, "  • %-28s %-11s %s\n", b.Contract, provTag, b.Subject)
 			fmt.Fprintf(w, "    %s\n", b.Basis)
 		}
 	} else {
@@ -224,7 +224,7 @@ func printDiscoverOutput(w io.Writer, disc discover.Result, verified bool, rep e
 				b := disc.Bindings[i]
 				r := rep.Results[i]
 				provTag := fmt.Sprintf("[%s]", b.Provenance)
-				fmt.Fprintf(w, "  ✓ %-26s %-11s %s\n", r.Contract, provTag, b.Subject)
+				fmt.Fprintf(w, "  ✓ %-28s %-11s %s\n", r.Contract, provTag, b.Subject)
 			}
 			fmt.Fprintln(w)
 		}

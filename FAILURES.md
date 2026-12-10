@@ -55,9 +55,15 @@ in real engineering incidents rather than speculative checks.
 
 ### 8. SaaS Seam Contracts (`RESEND_DNS_VERIFICATION`, `STRIPE_WEBHOOK_REACHABILITY`, `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS`)
 * **Stripe webhook disabling & TLS/origin outages** — [Stripe: Webhooks — Connection to remote host denied](https://support.stripe.com/questions/webhooks-how-to-investigate-and-fix-connection-to-remote-host-denied)
-  * Disabled endpoints, insecure URLs, expired/untrusted TLS chains, or HTTP 5xx origin/gateway outages caught before Stripe permanently disables webhook delivery (`STRIPE_WEBHOOK_REACHABILITY`).
+  * Disabled endpoints, insecure URLs, expired/untrusted TLS chains, HTTP 5xx origin/gateway outages, or missing webhook routes (`HEAD 404` + `OPTIONS 404` → `webhook-route-not-found`; ambiguous `OPTIONS` without `Allow: POST` yields `UNKNOWN` rather than a false `PASS`) caught before Stripe permanently disables webhook delivery (`STRIPE_WEBHOOK_REACHABILITY`).
 * **Email sending domain DNS drift** — Resend ↔ Cloudflare DKIM/SPF/MX record mismatches, proxied tracking CNAMEs, or unverified domain state (`RESEND_DNS_VERIFICATION`).
 * **Custom domain DNS & Cloudflare proxy traps on PaaS hosts** — Vercel and Railway custom domains with missing/mismatched Cloudflare A/CNAME records or orange-cloud proxying blocking TLS verification (`VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS`).
+
+### 9. Level 3 Functional & Environment Alignment Contracts (`API_ENDPOINT_ALIGNMENT`, `FRONTEND_API_CORS`, `STRIPE_ENVIRONMENT_ALIGNMENT`, `EMAIL_SENDER_ALIGNMENT`)
+* **Cross-environment misrouting & localhost leaks in production** — Frontend deployment pointing at loopback (`local-target-in-prod`), insecure `http://` (`insecure-api-url`), or a backend deployment in a different authoritative environment class (`cross-env-target`) verified via deployment identity rather than hostname guesses (`API_ENDPOINT_ALIGNMENT`).
+* **Production browser CORS rejections** — Authoritatively derived from the deployed frontend's configured API URL and bound domain (never guessed from sibling subdomains), running a read-only HTTP `OPTIONS` preflight to catch missing/mismatched `Access-Control-Allow-Origin`, invalid wildcard+credentials combinations, or disallowed methods/headers (`FRONTEND_API_CORS`).
+* **Stripe live/test environment mismatches** — Production running `pk_test_`/`sk_test_` (`test-key-in-production`), staging running live keys (`live-key-in-nonprod`), or frontend/backend mode disagreement (`stripe-mode-mismatch`), classified strictly in-memory at the provider boundary so raw secrets never leave the adapter (`STRIPE_ENVIRONMENT_ALIGNMENT`).
+* **Unauthorized application email sender domains** — Deployed service `EMAIL_FROM`/`FROM_EMAIL`/`RESEND_FROM` pointing to a domain missing or unverified in Resend (`EMAIL_SENDER_ALIGNMENT`).
 
 ---
 

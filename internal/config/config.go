@@ -70,6 +70,16 @@ type Environment struct {
 	StripeWebhooks []string         `yaml:"stripe_webhooks,omitempty"`
 	VercelDomains  []string         `yaml:"vercel_domains,omitempty"`
 	RailwayDomains []string         `yaml:"railway_domains,omitempty"`
+	Deployments    []string         `yaml:"deployments,omitempty"`
+	CORSEndpoints  []CORSTarget     `yaml:"cors_endpoints,omitempty"`
+}
+
+type CORSTarget struct {
+	FrontendOrigin string `yaml:"frontend_origin"`
+	APIURL         string `yaml:"api_url"`
+	Method         string `yaml:"method,omitempty"`
+	Headers        string `yaml:"headers,omitempty"`
+	Credentials    bool   `yaml:"credentials,omitempty"`
 }
 
 type DomainTarget struct {
@@ -150,8 +160,18 @@ type Overrides struct {
 	EmailDomain   string
 	ResendDomain  string
 	StripeWebhook string
-	VercelDomain  string
-	RailwayDomain string
+	VercelDomain     string
+	RailwayDomain    string
+	Deployment       string
+	APIVar           string
+	TargetDeployment string
+	PeerDeployment   string
+	SenderDomain     string
+	FrontendOrigin   string
+	APIURL           string
+	CORSMethod       string
+	CORSHeaders      string
+	CORSCredentials  string
 
 	// Call-time assertion / expected-counterpart flags (never stored in config).
 	TargetGroup     string
@@ -168,7 +188,8 @@ func (o Overrides) HasAddressingOverride() bool {
 	return o.Domain != "" || o.ALB != "" || o.EC2 != "" || o.IAMRole != "" ||
 		o.SecurityGroup != "" || o.SSMParam != "" || o.CFRecord != "" || o.CognitoPool != "" ||
 		o.TLSHost != "" || o.DNSZone != "" || o.EmailDomain != "" ||
-		o.ResendDomain != "" || o.StripeWebhook != "" || o.VercelDomain != "" || o.RailwayDomain != ""
+		o.ResendDomain != "" || o.StripeWebhook != "" || o.VercelDomain != "" || o.RailwayDomain != "" ||
+		o.Deployment != "" || (o.FrontendOrigin != "" && o.APIURL != "")
 }
 
 // Load reads a v2 crosswire.yaml file. If required is false and the file does
@@ -593,6 +614,41 @@ func (f *File) BuildRuns(envFilter []string, ov Overrides, explicitContracts boo
 				},
 			})
 		}
+
+		// Deployments -> API_ENDPOINT_ALIGNMENT / STRIPE_ENVIRONMENT_ALIGNMENT / EMAIL_SENDER_ALIGNMENT.
+		for _, dep := range env.Deployments {
+			if dep == "" {
+				continue
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: engine.Target{"deployment": dep},
+			})
+		}
+
+		// CORS endpoints -> FRONTEND_API_CORS.
+		for _, ce := range env.CORSEndpoints {
+			if ce.FrontendOrigin == "" || ce.APIURL == "" {
+				continue
+			}
+			t := engine.Target{
+				"frontend-origin": ce.FrontendOrigin,
+				"api-url":         ce.APIURL,
+			}
+			if ce.Method != "" {
+				t["cors-method"] = ce.Method
+			}
+			if ce.Headers != "" {
+				t["cors-headers"] = ce.Headers
+			}
+			if ce.Credentials {
+				t["cors-credentials"] = "true"
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: t,
+			})
+		}
 	}
 
 	return runs, nil
@@ -645,6 +701,16 @@ func directRun(env string, ov Overrides, rc engine.RunConfig) engine.TargetRun {
 	put("stripe-webhook", ov.StripeWebhook)
 	put("vercel-domain", ov.VercelDomain)
 	put("railway-domain", ov.RailwayDomain)
+	put("deployment", ov.Deployment)
+	put("api-var", ov.APIVar)
+	put("target-deployment", ov.TargetDeployment)
+	put("peer-deployment", ov.PeerDeployment)
+	put("sender-domain", ov.SenderDomain)
+	put("frontend-origin", ov.FrontendOrigin)
+	put("api-url", ov.APIURL)
+	put("cors-method", ov.CORSMethod)
+	put("cors-headers", ov.CORSHeaders)
+	put("cors-credentials", ov.CORSCredentials)
 	put("expect-ports", ov.ExpectPorts)
 	put("expect-value", ov.ExpectValue)
 	put("cf-expect-target", ov.CFExpectTarget)

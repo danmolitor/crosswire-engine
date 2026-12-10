@@ -29,6 +29,8 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	hasStripe := false
 	hasVercel := false
 	hasRailway := false
+	hasDeployments := false
+	hasHTTP := false
 	names := make([]string, 0, len(metas))
 
 	for _, m := range metas {
@@ -57,6 +59,10 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 				hasVercel = true
 			case "railway":
 				hasRailway = true
+			case "deployments":
+				hasDeployments = true
+			case "http":
+				hasHTTP = true
 			}
 		}
 	}
@@ -133,6 +139,19 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	if hasRailway {
 		fmt.Fprintln(w, "Railway (RAILWAY_API_TOKEN or RAILWAY_TOKEN):")
 		fmt.Fprintln(w, "  Read-only GraphQL project and custom domain query access.")
+		fmt.Fprintln(w)
+	}
+
+	if hasDeployments {
+		fmt.Fprintln(w, "Deployments (Vercel and/or Railway read-only):")
+		fmt.Fprintln(w, "  Read-only project/service environment metadata and latest deployment status.")
+		fmt.Fprintln(w, "  Sensitive secrets are classified in memory at the adapter boundary and never stored or printed.")
+		fmt.Fprintln(w)
+	}
+
+	if hasHTTP {
+		fmt.Fprintln(w, "HTTP Probe:")
+		fmt.Fprintln(w, "  No credentials required (unauthenticated read-only OPTIONS CORS preflight).")
 		fmt.Fprintln(w)
 	}
 

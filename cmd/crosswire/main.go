@@ -131,6 +131,10 @@ func runVerifyCLI(args []string) {
 	tlsHost := fs.String("tls-host", "", "HTTPS hostname for TLS_LIVE_PRESENTATION (or config)")
 	dnsZone := fs.String("dns-zone", "", "DNS zone for DNS_DELEGATION_HEALTH (or config)")
 	emailDomain := fs.String("email-domain", "", "Domain for EMAIL_AUTH_DNS (or config)")
+	resendDomain := fs.String("resend-domain", "", "Resend sending domain for RESEND_DNS_VERIFICATION (or config)")
+	stripeWebhook := fs.String("stripe-webhook", "", "Stripe webhook id (we_...) or URL for STRIPE_WEBHOOK_REACHABILITY (or config)")
+	vercelDomain := fs.String("vercel-domain", "", "Vercel custom domain for VERCEL_CLOUDFLARE_DNS (or config)")
+	railwayDomain := fs.String("railway-domain", "", "Railway custom domain for RAILWAY_CLOUDFLARE_DNS (or config)")
 
 	// Call-time asserted-value / counterpart flags — never stored in config.
 	targetGroup := fs.String("target-group", "", "ALB_ROUTES_TO_TG: intended target group (call-time flag)")
@@ -171,6 +175,10 @@ func runVerifyCLI(args []string) {
 		TLSHost:         *tlsHost,
 		DNSZone:         *dnsZone,
 		EmailDomain:     *emailDomain,
+		ResendDomain:    *resendDomain,
+		StripeWebhook:   *stripeWebhook,
+		VercelDomain:    *vercelDomain,
+		RailwayDomain:   *railwayDomain,
 		TargetGroup:     *targetGroup,
 		InstanceProfile: *instProfile,
 		ExpectPorts:     *expectPorts,

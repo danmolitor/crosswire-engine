@@ -25,6 +25,10 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	hasGoogle := false
 	hasTLS := false
 	hasDNS := false
+	hasResend := false
+	hasStripe := false
+	hasVercel := false
+	hasRailway := false
 	names := make([]string, 0, len(metas))
 
 	for _, m := range metas {
@@ -38,14 +42,21 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 			}
 		}
 		for _, p := range m.Providers {
-			if p == "google" {
+			switch p {
+			case "google":
 				hasGoogle = true
-			}
-			if p == "tls" {
+			case "tls":
 				hasTLS = true
-			}
-			if p == "dns" {
+			case "dns":
 				hasDNS = true
+			case "resend":
+				hasResend = true
+			case "stripe":
+				hasStripe = true
+			case "vercel":
+				hasVercel = true
+			case "railway":
+				hasRailway = true
 			}
 		}
 	}
@@ -98,6 +109,30 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	if hasDNS {
 		fmt.Fprintln(w, "Public DNS:")
 		fmt.Fprintln(w, "  No credentials required (unauthenticated read-only NS lookup).")
+		fmt.Fprintln(w)
+	}
+
+	if hasResend {
+		fmt.Fprintln(w, "Resend (RESEND_API_KEY):")
+		fmt.Fprintln(w, "  Read-only domain access (GET /domains, GET /domains/{id}).")
+		fmt.Fprintln(w)
+	}
+
+	if hasStripe {
+		fmt.Fprintln(w, "Stripe (STRIPE_API_KEY):")
+		fmt.Fprintln(w, "  Restricted key with read-only Webhook Endpoints: Read (never reads signing secrets).")
+		fmt.Fprintln(w)
+	}
+
+	if hasVercel {
+		fmt.Fprintln(w, "Vercel (VERCEL_TOKEN, optional VERCEL_TEAM_ID):")
+		fmt.Fprintln(w, "  Read-only project and domain configuration access.")
+		fmt.Fprintln(w)
+	}
+
+	if hasRailway {
+		fmt.Fprintln(w, "Railway (RAILWAY_API_TOKEN or RAILWAY_TOKEN):")
+		fmt.Fprintln(w, "  Read-only GraphQL project and custom domain query access.")
 		fmt.Fprintln(w)
 	}
 

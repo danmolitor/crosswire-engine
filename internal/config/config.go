@@ -66,6 +66,10 @@ type Environment struct {
 	TLSHosts       []TLSHostTarget  `yaml:"tls_hosts,omitempty"`
 	DNSZones       []string         `yaml:"dns_zones,omitempty"`
 	EmailDomains   []string         `yaml:"email_domains,omitempty"`
+	ResendDomains  []string         `yaml:"resend_domains,omitempty"`
+	StripeWebhooks []string         `yaml:"stripe_webhooks,omitempty"`
+	VercelDomains  []string         `yaml:"vercel_domains,omitempty"`
+	RailwayDomains []string         `yaml:"railway_domains,omitempty"`
 }
 
 type DomainTarget struct {
@@ -144,6 +148,10 @@ type Overrides struct {
 	TLSHost       string
 	DNSZone       string
 	EmailDomain   string
+	ResendDomain  string
+	StripeWebhook string
+	VercelDomain  string
+	RailwayDomain string
 
 	// Call-time assertion / expected-counterpart flags (never stored in config).
 	TargetGroup     string
@@ -159,7 +167,8 @@ type Overrides struct {
 func (o Overrides) HasAddressingOverride() bool {
 	return o.Domain != "" || o.ALB != "" || o.EC2 != "" || o.IAMRole != "" ||
 		o.SecurityGroup != "" || o.SSMParam != "" || o.CFRecord != "" || o.CognitoPool != "" ||
-		o.TLSHost != "" || o.DNSZone != "" || o.EmailDomain != ""
+		o.TLSHost != "" || o.DNSZone != "" || o.EmailDomain != "" ||
+		o.ResendDomain != "" || o.StripeWebhook != "" || o.VercelDomain != "" || o.RailwayDomain != ""
 }
 
 // Load reads a v2 crosswire.yaml file. If required is false and the file does
@@ -527,6 +536,63 @@ func (f *File) BuildRuns(envFilter []string, ov Overrides, explicitContracts boo
 				},
 			})
 		}
+
+		// Resend domains -> RESEND_DNS_VERIFICATION.
+		for _, rd := range env.ResendDomains {
+			if rd == "" {
+				continue
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: engine.Target{"resend-domain": rd},
+				Config: engine.RunConfig{
+					CloudflareZone: resolveZone(""),
+				},
+			})
+		}
+
+		// Stripe webhooks -> STRIPE_WEBHOOK_REACHABILITY.
+		for _, sw := range env.StripeWebhooks {
+			if sw == "" {
+				continue
+			}
+			t := engine.Target{"stripe-webhook": sw}
+			if ov.TLSMinDays != "" {
+				t["tls-min-days"] = ov.TLSMinDays
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: t,
+			})
+		}
+
+		// Vercel custom domains -> VERCEL_CLOUDFLARE_DNS.
+		for _, vd := range env.VercelDomains {
+			if vd == "" {
+				continue
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: engine.Target{"vercel-domain": vd},
+				Config: engine.RunConfig{
+					CloudflareZone: resolveZone(""),
+				},
+			})
+		}
+
+		// Railway custom domains -> RAILWAY_CLOUDFLARE_DNS.
+		for _, rwd := range env.RailwayDomains {
+			if rwd == "" {
+				continue
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: engine.Target{"railway-domain": rwd},
+				Config: engine.RunConfig{
+					CloudflareZone: resolveZone(""),
+				},
+			})
+		}
 	}
 
 	return runs, nil
@@ -575,6 +641,10 @@ func directRun(env string, ov Overrides, rc engine.RunConfig) engine.TargetRun {
 	put("tls-min-days", ov.TLSMinDays)
 	put("dns-zone", ov.DNSZone)
 	put("email-domain", ov.EmailDomain)
+	put("resend-domain", ov.ResendDomain)
+	put("stripe-webhook", ov.StripeWebhook)
+	put("vercel-domain", ov.VercelDomain)
+	put("railway-domain", ov.RailwayDomain)
 	put("expect-ports", ov.ExpectPorts)
 	put("expect-value", ov.ExpectValue)
 	put("cf-expect-target", ov.CFExpectTarget)

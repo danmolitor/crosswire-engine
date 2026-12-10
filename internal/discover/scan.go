@@ -40,6 +40,29 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 	if cfToken == "" {
 		cfToken = os.Getenv("CLOUDFLARE_API_TOKEN")
 	}
+	resendKey := opts.ResendAPIKey
+	if resendKey == "" {
+		resendKey = os.Getenv("RESEND_API_KEY")
+	}
+	stripeKey := opts.StripeAPIKey
+	if stripeKey == "" {
+		stripeKey = os.Getenv("STRIPE_API_KEY")
+	}
+	vercelToken := opts.VercelToken
+	if vercelToken == "" {
+		vercelToken = os.Getenv("VERCEL_TOKEN")
+	}
+	vercelTeam := opts.VercelTeamID
+	if vercelTeam == "" {
+		vercelTeam = os.Getenv("VERCEL_TEAM_ID")
+	}
+	railwayToken := opts.RailwayToken
+	if railwayToken == "" {
+		railwayToken = os.Getenv("RAILWAY_API_TOKEN")
+	}
+	if railwayToken == "" {
+		railwayToken = os.Getenv("RAILWAY_TOKEN")
+	}
 
 	snap := Snapshot{
 		AWSProfile: profile,
@@ -156,6 +179,74 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 		}
 		mu.Unlock()
 	}()
+
+	// 4. Resend sending domains (optional — runs when RESEND_API_KEY is set).
+	if resendKey != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			doms, err := engine.ListResendDomains(ctx, resendKey)
+			if err != nil {
+				addNote("resend", "domains", "could not list Resend domains: "+err.Error())
+				return
+			}
+			mu.Lock()
+			snap.ResendConfigured = true
+			snap.ResendDomains = doms
+			mu.Unlock()
+		}()
+	}
+
+	// 5. Stripe webhook endpoints (optional — runs when STRIPE_API_KEY is set).
+	if stripeKey != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			whs, err := engine.ListStripeWebhooks(ctx, stripeKey)
+			if err != nil {
+				addNote("stripe", "webhook_endpoints", "could not list Stripe webhook endpoints: "+err.Error())
+				return
+			}
+			mu.Lock()
+			snap.StripeConfigured = true
+			snap.StripeWebhooks = whs
+			mu.Unlock()
+		}()
+	}
+
+	// 6. Vercel custom domains (optional — runs when VERCEL_TOKEN is set).
+	if vercelToken != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			doms, err := engine.ListVercelCustomDomains(ctx, vercelToken, vercelTeam)
+			if err != nil {
+				addNote("vercel", "domains", "could not list Vercel custom domains: "+err.Error())
+				return
+			}
+			mu.Lock()
+			snap.VercelConfigured = true
+			snap.VercelDomains = doms
+			mu.Unlock()
+		}()
+	}
+
+	// 7. Railway custom domains (optional — runs when RAILWAY_API_TOKEN/RAILWAY_TOKEN is set).
+	if railwayToken != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			doms, err := engine.ListRailwayCustomDomains(ctx, railwayToken)
+			if err != nil {
+				addNote("railway", "domains", "could not list Railway custom domains: "+err.Error())
+				return
+			}
+			mu.Lock()
+			snap.RailwayConfigured = true
+			snap.RailwayDomains = doms
+			mu.Unlock()
+		}()
+	}
 
 	wg.Wait()
 	return snap

@@ -352,6 +352,47 @@ func ReadCloudflareEmailDNS(ctx context.Context, token, zone, domain string) (Em
 	return st, nil
 }
 
+// ReadCloudflareRecords lists all DNS records in zone matching name (and
+// optional recType, e.g. "TXT", "MX", "CNAME", "A"; empty matches all types).
+// Read-only: zone:read + dns:read.
+func ReadCloudflareRecords(ctx context.Context, token, zone, recType, name string) ([]CFRecordInfo, error) {
+	zoneID, err := cfZoneID(ctx, token, zone)
+	if err != nil {
+		return nil, err
+	}
+	if zoneID == "" {
+		return nil, fmt.Errorf("zone %q not visible to this Cloudflare token (needs zone:read)", zone)
+	}
+
+	u := fmt.Sprintf("%s/zones/%s/dns_records?name=%s&per_page=100",
+		cfAPIBase, url.PathEscape(zoneID), url.QueryEscape(normalizeDomain(name)))
+	if recType != "" {
+		u += "&type=" + url.QueryEscape(strings.ToUpper(recType))
+	}
+	var res cfDNSResponse
+	if err := cfGet(ctx, token, u, &res); err != nil {
+		return nil, err
+	}
+	if !res.Success {
+		return nil, cfErr(res.Errors)
+	}
+	want := normalizeDomain(name)
+	var out []CFRecordInfo
+	for _, r := range res.Result {
+		if normalizeDomain(r.Name) != want {
+			continue
+		}
+		out = append(out, CFRecordInfo{
+			Zone:    zone,
+			Type:    strings.ToUpper(r.Type),
+			Name:    strings.TrimSuffix(r.Name, "."),
+			Content: strings.TrimSuffix(r.Content, "."),
+			Proxied: r.Proxied,
+		})
+	}
+	return out, nil
+}
+
 func cfRecordsByTypeAndName(ctx context.Context, token, zoneID, recType, name string) ([]cfDNSRecord, error) {
 	u := fmt.Sprintf("%s/zones/%s/dns_records?type=%s&name=%s&per_page=100",
 		cfAPIBase, url.PathEscape(zoneID), url.QueryEscape(recType), url.QueryEscape(name))

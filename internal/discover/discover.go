@@ -34,6 +34,11 @@ type Options struct {
 	AWSProfile      string
 	AWSRegions      []string
 	CloudflareToken string
+	ResendAPIKey    string
+	StripeAPIKey    string
+	VercelToken     string
+	VercelTeamID    string
+	RailwayToken    string
 	RepoDir         string
 }
 
@@ -41,22 +46,30 @@ type Options struct {
 // by Derive. Keeping Scan and Derive separate makes all derivation rules
 // deterministic and unit-testable without live cloud credentials.
 type Snapshot struct {
-	AWSProfile      string
-	AWSAccount      string
-	AWSRegions      []string
-	AWSConfigured   bool
-	CFConfigured    bool
-	RepoDir         string
-	Git             config.GitInfo
-	Certs           []DiscoveredCert
-	ALBs            []DiscoveredALB
-	CognitoPools    []DiscoveredCognito
-	EC2Count        int
-	SGCount         int
-	CFZones         []engine.CFZoneInfo
-	CFRecords       []engine.CFRecordInfo
-	Workflows       []engine.WorkflowOIDCState
-	ScanNotes       []CoverageGap
+	AWSProfile        string
+	AWSAccount        string
+	AWSRegions        []string
+	AWSConfigured     bool
+	CFConfigured      bool
+	ResendConfigured  bool
+	StripeConfigured  bool
+	VercelConfigured  bool
+	RailwayConfigured bool
+	RepoDir           string
+	Git               config.GitInfo
+	Certs             []DiscoveredCert
+	ALBs              []DiscoveredALB
+	CognitoPools      []DiscoveredCognito
+	EC2Count          int
+	SGCount           int
+	CFZones           []engine.CFZoneInfo
+	CFRecords         []engine.CFRecordInfo
+	ResendDomains     []engine.ResendDomainInfo
+	StripeWebhooks    []engine.StripeWebhookState
+	VercelDomains     []engine.VercelDomainState
+	RailwayDomains    []engine.RailwayDomainState
+	Workflows         []engine.WorkflowOIDCState
+	ScanNotes         []CoverageGap
 }
 
 type DiscoveredCert struct {
@@ -126,6 +139,18 @@ func Derive(snap Snapshot) Result {
 	if snap.CFConfigured {
 		res.ProvidersScanned = append(res.ProvidersScanned, "cloudflare")
 		res.ProvidersScanned = append(res.ProvidersScanned, "dns")
+	}
+	if snap.ResendConfigured {
+		res.ProvidersScanned = append(res.ProvidersScanned, "resend")
+	}
+	if snap.StripeConfigured {
+		res.ProvidersScanned = append(res.ProvidersScanned, "stripe")
+	}
+	if snap.VercelConfigured {
+		res.ProvidersScanned = append(res.ProvidersScanned, "vercel")
+	}
+	if snap.RailwayConfigured {
+		res.ProvidersScanned = append(res.ProvidersScanned, "railway")
 	}
 	hasAWSWorkflow := false
 	for _, wf := range snap.Workflows {
@@ -330,8 +355,16 @@ func Derive(snap Snapshot) Result {
 		}
 	}
 
+	// Track domains authoritatively declared as email senders (e.g. via Resend),
+	// so EMAIL_AUTH_DNS can be tagged [confirmed] rather than [inferred].
+	confirmedEmailDomains := map[string]bool{}
+	for _, rd := range snap.ResendDomains {
+		confirmedEmailDomains[strings.ToLower(strings.TrimSuffix(rd.Name, "."))] = true
+	}
+
 	// 2. Cloudflare zones -> DNS_DELEGATION_HEALTH (confirmed) + EMAIL_AUTH_DNS
-	//    (confirmed when MX/SPF/DMARC signal exists, else explicit coverage gap).
+	//    (confirmed if backed by an authoritative sending provider like Resend;
+	//    inferred when detected solely from DNS MX/SPF/DMARC records).
 	for _, z := range snap.CFZones {
 		zn := strings.ToLower(strings.TrimSuffix(z.Name, "."))
 		env.DNSZones = append(env.DNSZones, z.Name)
@@ -347,12 +380,18 @@ func Derive(snap Snapshot) Result {
 			},
 		})
 
-		if cfEmailSignalByZone[zn] {
+		if cfEmailSignalByZone[zn] || confirmedEmailDomains[zn] {
+			prov := ProvenanceInferred
+			basis := fmt.Sprintf("observed MX/SPF/DMARC record(s) in Cloudflare zone %s — inferred email obligation (not confirmed by a sending provider)", z.Name)
+			if confirmedEmailDomains[zn] {
+				prov = ProvenanceConfirmed
+				basis = fmt.Sprintf("domain %s is registered as a sending domain in Resend", z.Name)
+			}
 			env.EmailDomains = append(env.EmailDomains, z.Name)
 			res.Bindings = append(res.Bindings, Binding{
 				Contract:   engine.ContractEmailAuthDNS,
-				Provenance: ProvenanceConfirmed,
-				Basis:      fmt.Sprintf("Cloudflare zone %s has MX/SPF/DMARC records configured", z.Name),
+				Provenance: prov,
+				Basis:      basis,
 				Subject:    z.Name,
 				Run: engine.TargetRun{
 					Env:       envName,
@@ -540,7 +579,113 @@ func Derive(snap Snapshot) Result {
 		}
 	}
 
-	// 5. Explicit coverage notes for resources seen that require call-time intent.
+	// 5. Resend sending domains -> RESEND_DNS_VERIFICATION (confirmed).
+	for _, rd := range snap.ResendDomains {
+		zone := zoneMatch(rd.Name)
+		if zone == "" {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "RESEND_DNS_VERIFICATION",
+				Item:   rd.Name,
+				Reason: "DNS zone not visible in Cloudflare — cannot verify Resend DKIM/SPF records",
+			})
+			continue
+		}
+		env.ResendDomains = append(env.ResendDomains, rd.Name)
+		res.Bindings = append(res.Bindings, Binding{
+			Contract:   engine.ContractResendDNS,
+			Provenance: ProvenanceConfirmed,
+			Basis:      fmt.Sprintf("Resend sending domain %s maps to Cloudflare zone %s", rd.Name, zone),
+			Subject:    rd.Name,
+			Run: engine.TargetRun{
+				Env:       envName,
+				Target:    engine.Target{"resend-domain": rd.Name},
+				Contracts: []string{engine.ContractResendDNS},
+				Config: engine.RunConfig{
+					CloudflareZone: zone,
+				},
+			},
+		})
+	}
+
+	// 6. Stripe webhook endpoints -> STRIPE_WEBHOOK_REACHABILITY (confirmed).
+	for _, wh := range snap.StripeWebhooks {
+		env.StripeWebhooks = append(env.StripeWebhooks, wh.ID)
+		res.Bindings = append(res.Bindings, Binding{
+			Contract:   engine.ContractStripeWebhook,
+			Provenance: ProvenanceConfirmed,
+			Basis:      fmt.Sprintf("Stripe webhook endpoint %s targets %s", wh.ID, wh.URL),
+			Subject:    fmt.Sprintf("%s (%s)", wh.ID, wh.URL),
+			Run: engine.TargetRun{
+				Env:       envName,
+				Target:    engine.Target{"stripe-webhook": wh.ID},
+				Contracts: []string{engine.ContractStripeWebhook},
+			},
+		})
+	}
+
+	// 7. Vercel custom domains -> VERCEL_CLOUDFLARE_DNS (confirmed) + TLS (inferred).
+	for _, vd := range snap.VercelDomains {
+		zone := zoneMatch(vd.Domain)
+		if zone == "" {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "VERCEL_CLOUDFLARE_DNS",
+				Item:   fmt.Sprintf("%s (project %s)", vd.Domain, vd.ProjectName),
+				Reason: "DNS zone not visible in Cloudflare — cannot verify Vercel DNS target",
+			})
+		} else {
+			env.VercelDomains = append(env.VercelDomains, vd.Domain)
+			res.Bindings = append(res.Bindings, Binding{
+				Contract:   engine.ContractVercelDNS,
+				Provenance: ProvenanceConfirmed,
+				Basis:      fmt.Sprintf("Vercel project %q binds custom domain %s in Cloudflare zone %s", vd.ProjectName, vd.Domain, zone),
+				Subject:    fmt.Sprintf("%s (%s)", vd.Domain, vd.ProjectName),
+				Run: engine.TargetRun{
+					Env:       envName,
+					Target:    engine.Target{"vercel-domain": vd.Domain},
+					Contracts: []string{engine.ContractVercelDNS},
+					Config: engine.RunConfig{
+						CloudflareZone: zone,
+					},
+				},
+			})
+		}
+		if zone == "" || len(snap.CFRecords) == 0 || cfAddressHosts[vd.Domain] {
+			addTLSHost(vd.Domain, fmt.Sprintf("Vercel custom domain (%s) — inferred public HTTPS endpoint", vd.ProjectName))
+		}
+	}
+
+	// 8. Railway custom domains -> RAILWAY_CLOUDFLARE_DNS (confirmed) + TLS (inferred).
+	for _, rwd := range snap.RailwayDomains {
+		zone := zoneMatch(rwd.Domain)
+		if zone == "" {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "RAILWAY_CLOUDFLARE_DNS",
+				Item:   fmt.Sprintf("%s (%s/%s)", rwd.Domain, rwd.ProjectName, rwd.ServiceName),
+				Reason: "DNS zone not visible in Cloudflare — cannot verify Railway DNS target",
+			})
+		} else {
+			env.RailwayDomains = append(env.RailwayDomains, rwd.Domain)
+			res.Bindings = append(res.Bindings, Binding{
+				Contract:   engine.ContractRailwayDNS,
+				Provenance: ProvenanceConfirmed,
+				Basis:      fmt.Sprintf("Railway service %s/%s binds custom domain %s in Cloudflare zone %s", rwd.ProjectName, rwd.ServiceName, rwd.Domain, zone),
+				Subject:    fmt.Sprintf("%s (%s)", rwd.Domain, rwd.ServiceName),
+				Run: engine.TargetRun{
+					Env:       envName,
+					Target:    engine.Target{"railway-domain": rwd.Domain},
+					Contracts: []string{engine.ContractRailwayDNS},
+					Config: engine.RunConfig{
+						CloudflareZone: zone,
+					},
+				},
+			})
+		}
+		if zone == "" || len(snap.CFRecords) == 0 || cfAddressHosts[rwd.Domain] {
+			addTLSHost(rwd.Domain, fmt.Sprintf("Railway custom domain (%s) — inferred public HTTPS endpoint", rwd.ServiceName))
+		}
+	}
+
+	// 9. Explicit coverage notes for resources seen that require call-time intent.
 	if snap.EC2Count > 0 {
 		res.Gaps = append(res.Gaps, CoverageGap{
 			Area:   "EC2_INSTANCE_PROFILE",
@@ -559,7 +704,9 @@ func Derive(snap Snapshot) Result {
 	// Populate config only if any resources were discovered.
 	if len(env.Domains) > 0 || len(env.ALBs) > 0 || len(env.CFRecords) > 0 ||
 		len(env.CognitoPools) > 0 || len(env.IAMRoles) > 0 || len(env.TLSHosts) > 0 ||
-		len(env.DNSZones) > 0 || len(env.EmailDomains) > 0 {
+		len(env.DNSZones) > 0 || len(env.EmailDomains) > 0 ||
+		len(env.ResendDomains) > 0 || len(env.StripeWebhooks) > 0 ||
+		len(env.VercelDomains) > 0 || len(env.RailwayDomains) > 0 {
 		res.Config.Environments[envName] = env
 	}
 

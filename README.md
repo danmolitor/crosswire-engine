@@ -182,13 +182,17 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 
 ---
 
-## Contracts (13 implemented)
+## Contracts (17 implemented)
 
 | Contract | Kind | Method | Providers | Target keys | Failure modes |
 |---|---|---|---|---|---|
 | `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` · `caa-blocked` *(issuance, renewal & CAA)* |
 | `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
 | `CLOUDFLARE_ALB_ORIGIN` | Relational | API | Cloudflare ↔ AWS ALB | `cf-record` + `alb` | `missing` · `wrong-origin` · `alb-not-active` *(absent ALB yields UNKNOWN)* |
+| `RESEND_DNS_VERIFICATION` | Relational | API | Resend ↔ Cloudflare | `resend-domain` | `missing` · `proxied` · `mismatch` · `not-verified` |
+| `VERCEL_CLOUDFLARE_DNS` | Relational | API | Vercel ↔ Cloudflare | `vercel-domain` | `missing` · `proxied` · `wrong-target` · `not-verified` |
+| `RAILWAY_CLOUDFLARE_DNS` | Relational | API | Railway ↔ Cloudflare | `railway-domain` | `missing` · `proxied` · `mismatch` · `not-verified` |
+| `STRIPE_WEBHOOK_REACHABILITY` | Relational | Probe | Stripe ↔ HTTPS/TLS | `stripe-webhook` (+ `tls-min-days`✳) | `webhook-disabled` · `insecure-url` · `endpoint-5xx` + TLS failure modes |
 | `DNS_DELEGATION_HEALTH` | Relational | API | Cloudflare ↔ Public DNS | `dns-zone` | `missing-ns` · `ns-mismatch` · `zone-not-active` |
 | `EMAIL_AUTH_DNS` | Relational | API | Cloudflare DNS (MX/SPF/DMARC) | `email-domain` | `duplicate-spf` · `duplicate-dmarc` · `permissive-spf` · `missing-spf` · `missing-dmarc` · `invalid-dmarc` |
 | `ALB_ROUTES_TO_TG` | Relational | API | AWS (ALB ↔ TG) | `alb` + `target-group`✳ | `no-rule-match` · `wrong-target-group` |
@@ -199,6 +203,9 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 | `DNS_CNAME` | Assertion | API | Cloudflare | `cf-record` + `cf-expect-target`✳ (+ `cf-expect-proxied`✳) | `missing` · `wrong-target` · `proxy-mismatch` |
 | `SECURITY_GROUP_PORTS` | Assertion | API | AWS | `security-group` + `expect-ports`✳ | `unexpected-port` · `missing-port` |
 | `SSM_PARAMETER` | Assertion | API | AWS | `ssm-param` + `expect-value`✳ | `missing-parameter` · `value-mismatch` *(values always redacted)* |
+
+Environment variables automatically picked up by `crosswire discover` and `crosswire verify` (all read-only):
+`~/.aws` (`AWS_PROFILE`, `AWS_REGION`), `CLOUDFLARE_API_TOKEN`, `RESEND_API_KEY`, `STRIPE_API_KEY`, `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`), `RAILWAY_API_TOKEN` (or `RAILWAY_TOKEN`).
 
 ✳ = call-time flag, intentionally absent from `crosswire.yaml`.
 

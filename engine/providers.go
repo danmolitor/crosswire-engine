@@ -805,6 +805,7 @@ type CFProvider struct {
 	zones      map[string]cfZoneMemo
 	zoneStates map[string]cfZoneStateMemo
 	records    map[string]cfRecordMemo
+	recLists   map[string]cfRecListMemo
 	caas       map[string]cfCAAMemo
 	emails     map[string]cfEmailMemo
 	readErr    error
@@ -822,6 +823,10 @@ type cfRecordMemo struct {
 	st  CFState
 	err error
 }
+type cfRecListMemo struct {
+	recs []CFRecordInfo
+	err  error
+}
 type cfCAAMemo struct {
 	label string
 	recs  []CAARecord
@@ -838,6 +843,7 @@ func newCFProvider(cfg RunConfig) *CFProvider {
 		zones:       map[string]cfZoneMemo{},
 		zoneStates:  map[string]cfZoneStateMemo{},
 		records:     map[string]cfRecordMemo{},
+		recLists:    map[string]cfRecListMemo{},
 		caas:        map[string]cfCAAMemo{},
 		emails:      map[string]cfEmailMemo{},
 	}
@@ -958,6 +964,30 @@ func (p *CFProvider) ZoneState(ctx context.Context, zone string) (CFZoneState, e
 	return st, err
 }
 
+// Records returns all Cloudflare DNS records matching (zone, recType, name),
+// memoized. Empty recType matches all record types for name.
+func (p *CFProvider) Records(ctx context.Context, zone, recType, name string) ([]CFRecordInfo, error) {
+	if p.initErr != nil {
+		return nil, p.initErr
+	}
+	key := zone + "|" + strings.ToUpper(recType) + "|" + normalizeDomain(name)
+	p.mu.Lock()
+	if m, ok := p.recLists[key]; ok {
+		p.mu.Unlock()
+		return m.recs, m.err
+	}
+	p.mu.Unlock()
+
+	recs, err := ReadCloudflareRecords(ctx, p.token, zone, recType, name)
+	p.mu.Lock()
+	p.recLists[key] = cfRecListMemo{recs: recs, err: err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return recs, err
+}
+
 // EmailDNS returns MX, SPF, and DMARC records for domain in zone, memoized.
 func (p *CFProvider) EmailDNS(ctx context.Context, zone, domain string) (EmailDNSState, error) {
 	if p.initErr != nil {
@@ -1026,6 +1056,14 @@ func readRecord(ctx context.Context, p *Providers, zone, name string) (CFState, 
 		return CFState{}, err
 	}
 	return cp.Record(ctx, zone, name)
+}
+
+func readRecords(ctx context.Context, p *Providers, zone, recType, name string) ([]CFRecordInfo, error) {
+	cp, err := p.cf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cp.Records(ctx, zone, recType, name)
 }
 
 func readCAA(ctx context.Context, p *Providers, zone, domain string) (string, []CAARecord, error) {

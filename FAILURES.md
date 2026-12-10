@@ -53,6 +53,12 @@ in real engineering incidents rather than speculative checks.
   * Public NS delegation diverging from Cloudflare's assigned nameservers, inactive zones, or broken SPF/DMARC records (duplicate `v=spf1` causing RFC 7208 PermError, missing DMARC, permissive `+all`, invalid `p=` policy).
   * **Detected by:** `DNS_DELEGATION_HEALTH` (`missing-ns`, `ns-mismatch`, `zone-not-active`) and `EMAIL_AUTH_DNS` (`duplicate-spf`, `duplicate-dmarc`, `permissive-spf`, `missing-spf`, `missing-dmarc`, `invalid-dmarc`).
 
+### 8. SaaS Seam Contracts (`RESEND_DNS_VERIFICATION`, `STRIPE_WEBHOOK_REACHABILITY`, `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS`)
+* **Stripe webhook disabling & TLS/origin outages** — [Stripe: Webhooks — Connection to remote host denied](https://support.stripe.com/questions/webhooks-how-to-investigate-and-fix-connection-to-remote-host-denied)
+  * Disabled endpoints, insecure URLs, expired/untrusted TLS chains, or HTTP 5xx origin/gateway outages caught before Stripe permanently disables webhook delivery (`STRIPE_WEBHOOK_REACHABILITY`).
+* **Email sending domain DNS drift** — Resend ↔ Cloudflare DKIM/SPF/MX record mismatches, proxied tracking CNAMEs, or unverified domain state (`RESEND_DNS_VERIFICATION`).
+* **Custom domain DNS & Cloudflare proxy traps on PaaS hosts** — Vercel and Railway custom domains with missing/mismatched Cloudflare A/CNAME records or orange-cloud proxying blocking TLS verification (`VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS`).
+
 ---
 
 ## Planned High-Signal Contracts (Phase 3 Queue)
@@ -60,8 +66,6 @@ in real engineering incidents rather than speculative checks.
 | Incident / Source | Broken Seam | Planned Contract |
 |---|---|---|
 | `terravue` scar tissue / EC2 restart IP churn | AWS EC2 public IP ↔ MongoDB Atlas IP allowlist | `EC2_ATLAS_ALLOWLIST` |
-| [Stripe: Webhooks — Connection to remote host denied](https://support.stripe.com/questions/webhooks-how-to-investigate-and-fix-connection-to-remote-host-denied) | Stripe registered webhook destinations ↔ live DNS / TLS / public reachability (before Stripe disables the endpoint) | `STRIPE_WEBHOOK_REACHABILITY` |
-| [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem) | Provider-expected DKIM selectors (Resend/SES) & DNS redundancy | `RESEND_DNS_VERIFICATION`, `SES_DNS_VERIFICATION` |
+| [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem) | AWS SES DKIM/SPF ↔ Cloudflare DNS | `SES_DNS_VERIFICATION` |
 | [Slack: The Case of the Recursive Resolvers](https://slack.engineering/what-happened-during-slacks-dnssec-rollout/) | Registrar DS records ↔ authoritative DNSKEY / DNSSEC chain | `DNSSEC_CHAIN_CONSISTENCY` |
-| `terravue` scar tissue / modern SaaS custom domains | Cloudflare DNS ↔ Vercel / Railway origin | `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS` |
 | `terravue` scar tissue / VPC ingress mismatches | ALB security group ↔ target EC2 security group on target group port | `ALB_EC2_SG_ACCESS` |

@@ -40,6 +40,10 @@ func init() {
 		cfALBOriginContract{},
 		dnsDelegationContract{},
 		emailAuthDNSContract{},
+		resendDNSContract{},
+		stripeWebhookContract{},
+		vercelDNSContract{},
+		railwayDNSContract{},
 	)
 }
 

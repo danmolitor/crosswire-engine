@@ -102,6 +102,15 @@ const (
 	FailureMissingSPF     FailureMode = "missing-spf"     // domain lacks a v=spf1 record
 	FailureMissingDMARC   FailureMode = "missing-dmarc"   // domain lacks a _dmarc v=DMARC1 record
 	FailureInvalidDMARC   FailureMode = "invalid-dmarc"   // DMARC record lacks a valid p= policy
+
+	// RESEND_DNS_VERIFICATION / VERCEL_CLOUDFLARE_DNS / RAILWAY_CLOUDFLARE_DNS shared modes
+	// (missing, proxied, mismatch, wrong-target are shared with existing modes above).
+	FailureNotVerified FailureMode = "not-verified" // DNS matches, yet provider still reports unverified/misconfigured
+
+	// STRIPE_WEBHOOK_REACHABILITY modes (TLS failure modes shared with TLS_LIVE_PRESENTATION).
+	FailureWebhookDisabled FailureMode = "webhook-disabled" // Stripe endpoint status is disabled
+	FailureInsecureURL     FailureMode = "insecure-url"     // webhook URL does not use https://
+	FailureEndpoint5xx     FailureMode = "endpoint-5xx"     // live HEAD probe returned HTTP 5xx (origin/gateway down)
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

@@ -16,6 +16,11 @@ type RunConfig struct {
 	AWSRegion       string
 	CloudflareToken string
 	CloudflareZone  string
+	ResendAPIKey    string
+	StripeAPIKey    string
+	VercelToken     string
+	VercelTeamID    string
+	RailwayToken    string
 	Timeout         time.Duration
 	MaxConcurrency  int
 }
@@ -34,6 +39,21 @@ func (c RunConfig) MergeOver(base RunConfig) RunConfig {
 	}
 	if c.CloudflareZone != "" {
 		out.CloudflareZone = c.CloudflareZone
+	}
+	if c.ResendAPIKey != "" {
+		out.ResendAPIKey = c.ResendAPIKey
+	}
+	if c.StripeAPIKey != "" {
+		out.StripeAPIKey = c.StripeAPIKey
+	}
+	if c.VercelToken != "" {
+		out.VercelToken = c.VercelToken
+	}
+	if c.VercelTeamID != "" {
+		out.VercelTeamID = c.VercelTeamID
+	}
+	if c.RailwayToken != "" {
+		out.RailwayToken = c.RailwayToken
 	}
 	if c.Timeout > 0 {
 		out.Timeout = c.Timeout

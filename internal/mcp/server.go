@@ -193,6 +193,10 @@ func verifyToolSchema() map[string]any {
 				"tls_min_days":      strProp("Optional minimum remaining validity days for TLS_LIVE_PRESENTATION (default: \"14\")."),
 				"dns_zone":          strProp("DNS zone name for DNS_DELEGATION_HEALTH."),
 				"email_domain":      strProp("Domain name for EMAIL_AUTH_DNS."),
+				"resend_domain":     strProp("Resend sending domain name or id for RESEND_DNS_VERIFICATION."),
+				"stripe_webhook":    strProp("Stripe webhook endpoint id (we_...) or URL for STRIPE_WEBHOOK_REACHABILITY."),
+				"vercel_domain":     strProp("Vercel custom domain for VERCEL_CLOUDFLARE_DNS."),
+				"railway_domain":    strProp("Railway custom domain for RAILWAY_CLOUDFLARE_DNS."),
 			},
 		},
 	}
@@ -293,6 +297,10 @@ func callVerify(raw json.RawMessage) map[string]any {
 		TLSMinDays      string   `json:"tls_min_days"`
 		DNSZone         string   `json:"dns_zone"`
 		EmailDomain     string   `json:"email_domain"`
+		ResendDomain    string   `json:"resend_domain"`
+		StripeWebhook   string   `json:"stripe_webhook"`
+		VercelDomain    string   `json:"vercel_domain"`
+		RailwayDomain   string   `json:"railway_domain"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -325,6 +333,10 @@ func callVerify(raw json.RawMessage) map[string]any {
 		TLSMinDays:      args.TLSMinDays,
 		DNSZone:         args.DNSZone,
 		EmailDomain:     args.EmailDomain,
+		ResendDomain:    args.ResendDomain,
+		StripeWebhook:   args.StripeWebhook,
+		VercelDomain:    args.VercelDomain,
+		RailwayDomain:   args.RailwayDomain,
 	}
 
 	// Only auto-load ./crosswire.yaml when config_path is explicit OR no direct

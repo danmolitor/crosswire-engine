@@ -99,12 +99,12 @@ func TestDerive_ProvenanceAndCoverageGaps(t *testing.T) {
 	if b, ok := findBinding(engine.ContractTLSPresentation, "anomica.ai"); !ok || b.Provenance != ProvenanceInferred {
 		t.Errorf("expected inferred TLS_LIVE_PRESENTATION for anomica.ai, got (%+v, %v)", b, ok)
 	}
-	// Confirmed: DNS_DELEGATION_HEALTH & EMAIL_AUTH_DNS for anomica.ai.
+	// Confirmed: DNS_DELEGATION_HEALTH; Inferred: DNS-only EMAIL_AUTH_DNS (not backed by a sending provider).
 	if b, ok := findBinding(engine.ContractDNSDelegation, "anomica.ai"); !ok || b.Provenance != ProvenanceConfirmed {
 		t.Errorf("expected confirmed DNS_DELEGATION_HEALTH for anomica.ai, got (%+v, %v)", b, ok)
 	}
-	if b, ok := findBinding(engine.ContractEmailAuthDNS, "anomica.ai"); !ok || b.Provenance != ProvenanceConfirmed {
-		t.Errorf("expected confirmed EMAIL_AUTH_DNS for anomica.ai, got (%+v, %v)", b, ok)
+	if b, ok := findBinding(engine.ContractEmailAuthDNS, "anomica.ai"); !ok || b.Provenance != ProvenanceInferred {
+		t.Errorf("DNS-only EMAIL_AUTH_DNS must be INFERRED, got (%+v, %v)", b, ok)
 	}
 
 	// Coverage gaps must surface:
@@ -127,6 +127,47 @@ func TestDerive_ProvenanceAndCoverageGaps(t *testing.T) {
 	// Config generated is valid v2 and builds runnable targets.
 	if res.Config == nil || res.Config.Version != config.SchemaVersion || len(res.Config.Environments) != 1 {
 		t.Fatalf("unexpected generated config: %+v", res.Config)
+	}
+}
+
+func TestDerive_StackBProviders(t *testing.T) {
+	snap := Snapshot{
+		CFConfigured:      true,
+		ResendConfigured:  true,
+		StripeConfigured:  true,
+		VercelConfigured:  true,
+		RailwayConfigured: true,
+		CFZones:           []engine.CFZoneInfo{{ID: "z1", Name: "example.com"}},
+		CFRecords: []engine.CFRecordInfo{
+			{Zone: "example.com", Type: "CNAME", Name: "app.example.com", Content: "cname.vercel-dns.com"},
+			{Zone: "example.com", Type: "CNAME", Name: "api.example.com", Content: "abc.up.railway.app"},
+		},
+		ResendDomains:  []engine.ResendDomainInfo{{ID: "d1", Name: "example.com", Status: "verified"}},
+		StripeWebhooks: []engine.StripeWebhookState{{ID: "we_1", URL: "https://api.example.com/webhooks/stripe", Status: "enabled"}},
+		VercelDomains:  []engine.VercelDomainState{{Domain: "app.example.com", ProjectName: "web", Found: true}},
+		RailwayDomains: []engine.RailwayDomainState{{Domain: "api.example.com", ProjectName: "core", ServiceName: "api", Found: true}},
+	}
+
+	res := Derive(snap)
+	has := func(contract string, prov Provenance) bool {
+		for _, b := range res.Bindings {
+			if b.Contract == contract && b.Provenance == prov {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, contract := range []string{
+		engine.ContractResendDNS,
+		engine.ContractStripeWebhook,
+		engine.ContractVercelDNS,
+		engine.ContractRailwayDNS,
+		engine.ContractEmailAuthDNS, // upgraded to confirmed because Resend declares example.com!
+	} {
+		if !has(contract, ProvenanceConfirmed) {
+			t.Errorf("expected confirmed %s binding in %+v", contract, res.Bindings)
+		}
 	}
 }
 

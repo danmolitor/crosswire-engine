@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -74,6 +75,53 @@ func ProbeCORSPreflight(ctx context.Context, apiURL, origin, method, headers str
 	return st, nil
 }
 
+// JWKSProbeState captures a read-only GET https://<host>/.well-known/jwks.json
+// observation used to verify that a Clerk Frontend API domain serves live JWT
+// signing keys.
+type JWKSProbeState struct {
+	Host       string `json:"host"`
+	URL        string `json:"url"`
+	StatusCode int    `json:"status_code"`
+	KeyCount   int    `json:"key_count"`
+	ValidJSON  bool   `json:"valid_json"`
+}
+
+// ProbeJWKS issues a strictly read-only, unauthenticated GET to
+// https://<host>/.well-known/jwks.json and verifies whether a valid JSON Web Key
+// Set with at least one key is returned.
+func ProbeJWKS(ctx context.Context, host string) (JWKSProbeState, error) {
+	h := normalizeDomain(host)
+	u := "https://" + h + "/.well-known/jwks.json"
+	st := JWKSProbeState{Host: h, URL: u}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return st, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Crosswire-Verifier/1.0 (read-only)")
+
+	resp, err := corsHTTPClient.Do(req)
+	if err != nil {
+		return st, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return st, err
+	}
+	st.StatusCode = resp.StatusCode
+	if resp.StatusCode == http.StatusOK {
+		var doc struct {
+			Keys []json.RawMessage `json:"keys"`
+		}
+		if err := json.Unmarshal(body, &doc); err == nil {
+			st.ValidJSON = true
+			st.KeyCount = len(doc.Keys)
+		}
+	}
+	return st, nil
+}
+
 // --- Built-in read-only HTTP probe provider ---
 
 func init() {
@@ -85,6 +133,7 @@ func init() {
 type HTTPProbeProvider struct {
 	mu      sync.Mutex
 	cors    map[string]corsProbeMemo
+	jwks    map[string]jwksProbeMemo
 	readErr error
 }
 
@@ -93,8 +142,16 @@ type corsProbeMemo struct {
 	err error
 }
 
+type jwksProbeMemo struct {
+	st  JWKSProbeState
+	err error
+}
+
 func newHTTPProbeProvider() *HTTPProbeProvider {
-	return &HTTPProbeProvider{cors: map[string]corsProbeMemo{}}
+	return &HTTPProbeProvider{
+		cors: map[string]corsProbeMemo{},
+		jwks: map[string]jwksProbeMemo{},
+	}
 }
 
 func (p *HTTPProbeProvider) Name() string { return "http" }
@@ -111,6 +168,25 @@ func (p *HTTPProbeProvider) Preflight(ctx context.Context, apiURL, origin, metho
 	st, err := ProbeCORSPreflight(ctx, apiURL, origin, method, headers)
 	p.mu.Lock()
 	p.cors[key] = corsProbeMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return st, err
+}
+
+func (p *HTTPProbeProvider) JWKS(ctx context.Context, host string) (JWKSProbeState, error) {
+	key := normalizeDomain(host)
+	p.mu.Lock()
+	if m, ok := p.jwks[key]; ok {
+		p.mu.Unlock()
+		return m.st, m.err
+	}
+	p.mu.Unlock()
+
+	st, err := ProbeJWKS(ctx, host)
+	p.mu.Lock()
+	p.jwks[key] = jwksProbeMemo{st, err}
 	if err != nil && p.readErr == nil {
 		p.readErr = err
 	}

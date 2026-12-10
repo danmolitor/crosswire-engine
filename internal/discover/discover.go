@@ -238,6 +238,7 @@ func Derive(snap Snapshot) Result {
 	// infer TLS_LIVE_PRESENTATION for domains that actually resolve in Cloudflare,
 	// rather than probing unrouted certs (which yields noisy NXDOMAIN UNKNOWNs).
 	cfAddressHosts := map[string]bool{}
+	cfProxiedHosts := map[string]bool{}
 	cfEmailSignalByZone := map[string]bool{}
 	for _, rec := range snap.CFRecords {
 		rn := strings.ToLower(strings.TrimSuffix(rec.Name, "."))
@@ -245,6 +246,9 @@ func Derive(snap Snapshot) Result {
 		switch rec.Type {
 		case "A", "AAAA", "CNAME":
 			cfAddressHosts[rn] = true
+			if rec.Proxied {
+				cfProxiedHosts[rn] = true
+			}
 		case "MX":
 			if rn == zn {
 				cfEmailSignalByZone[zn] = true
@@ -369,6 +373,31 @@ func Derive(snap Snapshot) Result {
 				})
 			} else {
 				addTLSHost(cert.Domain, fmt.Sprintf("ACM cert domain (%s) with public DNS record — inferred HTTPS target", cert.Region))
+				if strings.EqualFold(cert.Status, "ISSUED") {
+					if cfProxiedHosts[normDom] {
+						res.Gaps = append(res.Gaps, CoverageGap{
+							Area:   "ACM_LIVE_CERT_MATCH",
+							Item:   cert.Domain,
+							Reason: fmt.Sprintf("ACM cert exists (%s), but %s is orange-cloud proxied by Cloudflare — public TLS:443 presents Cloudflare's edge certificate rather than ACM directly", cert.Region, cert.Domain),
+						})
+					} else {
+						res.Bindings = append(res.Bindings, Binding{
+							Contract:   engine.ContractACMLiveCertMatch,
+							Provenance: ProvenanceInferred,
+							Basis:      fmt.Sprintf("ISSUED ACM cert (%s) with non-proxied public DNS — verify live TLS:443 serves the managed ACM serial", cert.Region),
+							Subject:    cert.Domain,
+							Run: engine.TargetRun{
+								Env:       envName,
+								Target:    engine.Target{"domain": cert.Domain},
+								Contracts: []string{engine.ContractACMLiveCertMatch},
+								Config: engine.RunConfig{
+									AWSProfile: snap.AWSProfile,
+									AWSRegion:  cert.Region,
+								},
+							},
+						})
+					}
+				}
 			}
 		}
 	}
@@ -774,14 +803,17 @@ func Derive(snap Snapshot) Result {
 	}
 
 	stripeCovered := map[string]bool{}
+	clerkCovered := map[string]bool{}
 	corsSeen := map[string]bool{}
 	hasHTTPProbe := false
 
+	// Pass 1: API alignment, authoritative CORS, and linked frontend <-> backend
+	// Stripe & Clerk pairs (run before standalone checks so alphabetical order
+	// never emits both a standalone backend check and a linked pair check).
 	for _, d := range deploys {
 		if hasDomainFilter && !includedDeploys[d.ID] {
 			continue
 		}
-		// API_ENDPOINT_ALIGNMENT + authoritative FRONTEND_API_CORS + linked Stripe pairs.
 		for _, ep := range d.APIEndpoints {
 			peer, hasPeer := deployByDomain[ep.Host]
 
@@ -877,9 +909,43 @@ func Derive(snap Snapshot) Result {
 					})
 				}
 			}
+
+			// Linked frontend <-> backend Clerk auth alignment when both configure Clerk keys.
+			if hasPeer && len(d.ClerkKeys) > 0 && len(peer.ClerkKeys) > 0 && d.ID != peer.ID {
+				pairKey := d.ID + "|" + peer.ID
+				if !clerkCovered[pairKey] {
+					clerkCovered[pairKey] = true
+					clerkCovered[d.ID] = true
+					clerkCovered[peer.ID] = true
+					hasHTTPProbe = true
+					addDeployCfg(d.ID)
+					addDeployCfg(peer.ID)
+					res.Bindings = append(res.Bindings, Binding{
+						Contract:   engine.ContractClerkEnvAlignment,
+						Provenance: ProvenanceConfirmed,
+						Basis:      fmt.Sprintf("linked deployments %s and %s both configure Clerk keys", d.ID, peer.ID),
+						Subject:    fmt.Sprintf("%s ↔ %s", d.ID, peer.ID),
+						Run: engine.TargetRun{
+							Env: envName,
+							Target: engine.Target{
+								"deployment":      d.ID,
+								"peer-deployment": peer.ID,
+							},
+							Contracts: []string{engine.ContractClerkEnvAlignment},
+						},
+					})
+				}
+			}
+		}
+	}
+
+	// Pass 2: Standalone Stripe, Clerk, and Email sender alignment checks for
+	// deployments not already covered by a linked pair.
+	for _, d := range deploys {
+		if hasDomainFilter && !includedDeploys[d.ID] {
+			continue
 		}
 
-		// Standalone STRIPE_ENVIRONMENT_ALIGNMENT for deployments with Stripe keys.
 		if len(d.StripeKeys) > 0 && !stripeCovered[d.ID] {
 			stripeCovered[d.ID] = true
 			addDeployCfg(d.ID)
@@ -896,7 +962,23 @@ func Derive(snap Snapshot) Result {
 			})
 		}
 
-		// EMAIL_SENDER_ALIGNMENT when deployment configures sender env var(s).
+		if len(d.ClerkKeys) > 0 && !clerkCovered[d.ID] {
+			clerkCovered[d.ID] = true
+			hasHTTPProbe = true
+			addDeployCfg(d.ID)
+			res.Bindings = append(res.Bindings, Binding{
+				Contract:   engine.ContractClerkEnvAlignment,
+				Provenance: ProvenanceConfirmed,
+				Basis:      fmt.Sprintf("deployment %s (%s) configures %d Clerk key variable(s)", d.ID, d.EnvClass, len(d.ClerkKeys)),
+				Subject:    d.ID,
+				Run: engine.TargetRun{
+					Env:       envName,
+					Target:    engine.Target{"deployment": d.ID},
+					Contracts: []string{engine.ContractClerkEnvAlignment},
+				},
+			})
+		}
+
 		if len(d.EmailSenders) > 0 {
 			if snap.ResendConfigured {
 				addDeployCfg(d.ID)
@@ -1048,6 +1130,11 @@ func deploymentMatchesDomain(d engine.DeploymentConfig, filters []string) bool {
 	}
 	for _, s := range d.EmailSenders {
 		if hostMatchesDomainFilters(s.Domain, filters) {
+			return true
+		}
+	}
+	for _, ck := range d.ClerkKeys {
+		if hostMatchesDomainFilters(ck.FrontendAPIHost, filters) {
 			return true
 		}
 	}

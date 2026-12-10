@@ -9,8 +9,8 @@ import (
 // Every registered contract must declare complete metadata per CHARTER.md.
 func TestContractMetas_Complete(t *testing.T) {
 	metas := ContractMetas()
-	if len(metas) != 21 {
-		t.Fatalf("expected 21 registered contracts, got %d", len(metas))
+	if len(metas) != 23 {
+		t.Fatalf("expected 23 registered contracts, got %d", len(metas))
 	}
 	for _, m := range metas {
 		if m.Name == "" {

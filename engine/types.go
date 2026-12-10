@@ -135,6 +135,17 @@ const (
 	// EMAIL_SENDER_ALIGNMENT modes.
 	FailureSenderDomainNotInResend FailureMode = "sender-domain-not-in-resend" // configured sender domain is not registered in Resend
 	FailureSenderDomainUnverified  FailureMode = "sender-domain-unverified"    // configured sender domain exists in Resend but status != verified
+
+	// ACM_LIVE_CERT_MATCH modes (GoCardless renewed-but-not-reloaded check; TLS failure modes shared).
+	FailureStaleCertServing FailureMode = "stale-cert-serving" // ACM holds a newer certificate than the one presented on TLS:443
+	FailureLiveCertMismatch FailureMode = "live-cert-mismatch" // TLS:443 presents a different certificate serial than the ACM-managed certificate
+
+	// CLERK_ENVIRONMENT_ALIGNMENT modes (TLS failure modes shared for Frontend API host).
+	FailureClerkTestKeyInProd    FailureMode = "clerk-test-key-in-production" // production deployment configured with Clerk test/dev key (pk_test_/sk_test_)
+	FailureClerkLiveKeyInNonProd FailureMode = "clerk-live-key-in-nonprod"    // staging/dev deployment configured with Clerk live key (pk_live_/sk_live_)
+	FailureClerkModeMismatch     FailureMode = "clerk-mode-mismatch"          // mixed live/test Clerk keys within a deployment or across linked frontend/backend
+	FailureClerkInstanceMismatch FailureMode = "clerk-instance-mismatch"      // linked deployments decode to different Clerk Frontend API tenants
+	FailureClerkJWKSUnavailable  FailureMode = "clerk-jwks-unavailable"       // Clerk Frontend API /.well-known/jwks.json did not return valid JWKS
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a
@@ -151,6 +162,11 @@ type AWSState struct {
 	// published no DNS validation record (e.g. an email-validated cert).
 	ValidationName  string `json:"validation_name"`
 	ValidationValue string `json:"validation_value"`
+	// Managed certificate identity fields returned by acm:DescribeCertificate
+	// (used by ACM_LIVE_CERT_MATCH to compare managed vs. live presented certs).
+	Serial   string    `json:"serial,omitempty"`
+	Issuer   string    `json:"issuer,omitempty"`
+	NotAfter time.Time `json:"not_after,omitempty"`
 }
 
 // CAARecord is one parsed DNS CAA record (RFC 8659).

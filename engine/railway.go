@@ -346,7 +346,7 @@ func ListRailwayDeployments(ctx context.Context, token string) ([]DeploymentConf
 
 			classified := ClassifyEnvVars(rawVars, activeAt)
 			if len(domains) == 0 && len(serviceDomains) == 0 && len(classified.APIEndpoints) == 0 &&
-				len(classified.StripeKeys) == 0 && len(classified.EmailSenders) == 0 {
+				len(classified.StripeKeys) == 0 && len(classified.ClerkKeys) == 0 && len(classified.EmailSenders) == 0 {
 				return
 			}
 
@@ -365,6 +365,7 @@ func ListRailwayDeployments(ctx context.Context, token string) ([]DeploymentConf
 				EnvUpdatedAfter: classified.EnvUpdatedAfter,
 				APIEndpoints:    classified.APIEndpoints,
 				StripeKeys:      classified.StripeKeys,
+				ClerkKeys:       classified.ClerkKeys,
 				EmailSenders:    classified.EmailSenders,
 				HiddenVarNames:  classified.HiddenVarNames,
 				Found:           true,

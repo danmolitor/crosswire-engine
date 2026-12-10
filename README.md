@@ -183,15 +183,17 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 
 ---
 
-## Contracts (21 implemented)
+## Contracts (23 implemented)
 
 | Contract | Kind | Method | Providers | Target keys | Failure modes |
 |---|---|---|---|---|---|
 | `API_ENDPOINT_ALIGNMENT` | Relational | API | Deployments (Vercel/Railway) ↔ TLS | `deployment` (+ `api-var`, `target-deployment`) | `local-target-in-prod` · `insecure-api-url` · `cross-env-target` + TLS failure modes |
 | `FRONTEND_API_CORS` | Behavioral | Probe | HTTP `OPTIONS` preflight | `frontend-origin` + `api-url` (+ `cors-method`, `cors-headers`, `cors-credentials`) | `cors-origin-rejected` · `cors-origin-mismatch` · `cors-wildcard-with-creds` · `cors-credentials-not-allowed` · `cors-method-not-allowed` · `cors-headers-not-allowed` · `endpoint-5xx` |
+| `CLERK_ENVIRONMENT_ALIGNMENT` | Relational | API | Deployments ↔ Clerk TLS/JWKS | `deployment` (+ `peer-deployment`) | `clerk-test-key-in-production` · `clerk-live-key-in-nonprod` · `clerk-mode-mismatch` · `clerk-instance-mismatch` · `clerk-jwks-unavailable` + TLS failure modes |
 | `STRIPE_ENVIRONMENT_ALIGNMENT` | Relational | API | Deployments (Vercel/Railway) | `deployment` (+ `peer-deployment`) | `test-key-in-production` · `live-key-in-nonprod` · `stripe-mode-mismatch` *(prefix-only in-memory classification; raw secrets never leave adapter)* |
 | `EMAIL_SENDER_ALIGNMENT` | Relational | API | Deployments ↔ Resend | `deployment` (+ `sender-domain`) | `sender-domain-not-in-resend` · `sender-domain-unverified` |
 | `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` · `caa-blocked` *(issuance, renewal & CAA)* |
+| `ACM_LIVE_CERT_MATCH` | Relational | Probe | AWS ACM ↔ Live TLS:443 | `domain` (+ `tls-host`) | `stale-cert-serving` · `live-cert-mismatch` + TLS failure modes *(catches renewed-but-not-loaded certs)* |
 | `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
 | `CLOUDFLARE_ALB_ORIGIN` | Relational | API | Cloudflare ↔ AWS ALB | `cf-record` + `alb` | `missing` · `wrong-origin` · `alb-not-active` *(absent ALB yields UNKNOWN)* |
 | `RESEND_DNS_VERIFICATION` | Relational | API | Resend ↔ Cloudflare | `resend-domain` | `missing` · `proxied` · `mismatch` · `not-verified` |

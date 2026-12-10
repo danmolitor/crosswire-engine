@@ -48,6 +48,8 @@ func init() {
 		frontendAPICORSContract{},
 		stripeEnvAlignmentContract{},
 		emailSenderAlignmentContract{},
+		acmLiveCertMatchContract{},
+		clerkEnvAlignmentContract{},
 	)
 }
 

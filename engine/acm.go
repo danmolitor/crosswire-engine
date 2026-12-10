@@ -44,6 +44,11 @@ func ReadACM(ctx context.Context, cfg aws.Config, domain string) (AWSState, erro
 
 	cert := desc.Certificate
 	st.Status = string(cert.Status)
+	st.Serial = aws.ToString(cert.Serial)
+	st.Issuer = aws.ToString(cert.Issuer)
+	if cert.NotAfter != nil {
+		st.NotAfter = cert.NotAfter.UTC()
+	}
 
 	// Pull the DNS validation record. Prefer the option whose DomainName is the
 	// domain we were asked about; otherwise take the first DNS option.

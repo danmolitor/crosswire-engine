@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/mail"
@@ -61,6 +62,29 @@ type StripeKeyRef struct {
 	Hidden  bool       `json:"hidden,omitempty"`
 }
 
+// ClerkMode is a secret-free classification derived at the provider boundary.
+// Raw Clerk secret keys are never stored or returned.
+type ClerkMode string
+
+const (
+	ClerkModeLive    ClerkMode = "live"
+	ClerkModeTest    ClerkMode = "test"
+	ClerkModeHidden  ClerkMode = "hidden"
+	ClerkModeUnknown ClerkMode = "unknown"
+)
+
+// ClerkKeyRef records derived metadata for one Clerk key env var.
+// For public publishable keys (pk_live_/pk_test_), FrontendAPIHost holds the
+// decoded public Clerk Frontend API hostname (e.g. "clerk.formepdf.com").
+// Raw secret values are NEVER stored.
+type ClerkKeyRef struct {
+	VarName         string    `json:"var_name"`
+	KeyKind         string    `json:"key_kind"` // "publishable", "secret", "unknown"
+	Mode            ClerkMode `json:"mode"`
+	FrontendAPIHost string    `json:"frontend_api_host,omitempty"`
+	Hidden          bool      `json:"hidden,omitempty"`
+}
+
 // EmailSenderRef records only the sending domain extracted from an email sender
 // configuration variable (e.g. "Forme <noreply@formepdf.com>" -> "formepdf.com").
 type EmailSenderRef struct {
@@ -92,6 +116,7 @@ type DeploymentConfig struct {
 	EnvUpdatedAfter bool             `json:"env_updated_after,omitempty"`
 	APIEndpoints    []APIEndpointRef `json:"api_endpoints,omitempty"`
 	StripeKeys      []StripeKeyRef   `json:"stripe_keys,omitempty"`
+	ClerkKeys       []ClerkKeyRef    `json:"clerk_keys,omitempty"`
 	EmailSenders    []EmailSenderRef `json:"email_senders,omitempty"`
 	HiddenVarNames  []string         `json:"hidden_var_names,omitempty"`
 	Found           bool             `json:"found"`
@@ -110,6 +135,7 @@ type RawEnvVar struct {
 type ClassifiedEnv struct {
 	APIEndpoints    []APIEndpointRef
 	StripeKeys      []StripeKeyRef
+	ClerkKeys       []ClerkKeyRef
 	EmailSenders    []EmailSenderRef
 	HiddenVarNames  []string
 	EnvUpdatedAfter bool
@@ -165,6 +191,7 @@ func ClassifyEnvVars(vars []RawEnvVar, activeDeployAt int64) ClassifiedEnv {
 
 	seenAPI := map[string]bool{}
 	seenStripe := map[string]bool{}
+	seenClerk := map[string]bool{}
 	seenEmail := map[string]bool{}
 	seenHidden := map[string]bool{}
 
@@ -236,6 +263,45 @@ func ClassifyEnvVars(vars []RawEnvVar, activeDeployAt int64) ClassifiedEnv {
 				VarName: key,
 				KeyKind: kind,
 				Mode:    mode,
+			})
+			continue
+		}
+
+		// 2b. Clerk Auth key variables (classified strictly into live/test/hidden/unknown;
+		//     public pk_live_/pk_test_ base64 payload also yields FrontendAPIHost).
+		if kind, isClerk := classifyClerkVarName(upper); isClerk {
+			noteFreshness(v.UpdatedAt)
+			if seenClerk[key] {
+				continue
+			}
+			seenClerk[key] = true
+			if v.Hidden || val == "" {
+				if v.Hidden {
+					if !seenHidden[key] {
+						seenHidden[key] = true
+						out.HiddenVarNames = append(out.HiddenVarNames, key)
+					}
+					out.ClerkKeys = append(out.ClerkKeys, ClerkKeyRef{
+						VarName: key,
+						KeyKind: kind,
+						Mode:    ClerkModeHidden,
+						Hidden:  true,
+					})
+				}
+				continue
+			}
+			if strings.Contains(val, "${") {
+				continue
+			}
+			detectedKind, mode, feHost := classifyClerkKeyPrefix(val)
+			if detectedKind != "" {
+				kind = detectedKind
+			}
+			out.ClerkKeys = append(out.ClerkKeys, ClerkKeyRef{
+				VarName:         key,
+				KeyKind:         kind,
+				Mode:            mode,
+				FrontendAPIHost: feHost,
 			})
 			continue
 		}
@@ -362,6 +428,67 @@ func classifyStripeKeyPrefix(raw string) (kind string, mode StripeMode) {
 	default:
 		return "", StripeModeUnknown
 	}
+}
+
+func classifyClerkVarName(upper string) (kind string, ok bool) {
+	if !strings.Contains(upper, "CLERK") {
+		return "", false
+	}
+	for _, skip := range []string{"WEBHOOK", "SIGNING", "URL", "DOMAIN", "REDIRECT", "SIGN_IN", "SIGN_UP", "AFTER_", "PROXY", "JWKS", "ISSUER", "AUTHORIZED", "JWT"} {
+		if strings.Contains(upper, skip) {
+			return "", false
+		}
+	}
+	switch {
+	case strings.Contains(upper, "PUBLISHABLE") || strings.HasSuffix(upper, "_PK") || strings.Contains(upper, "_PK_"):
+		return "publishable", true
+	case strings.Contains(upper, "SECRET") || strings.Contains(upper, "API_KEY") || strings.HasSuffix(upper, "_KEY") || strings.HasSuffix(upper, "_SK"):
+		return "secret", true
+	default:
+		return "", false
+	}
+}
+
+// classifyClerkKeyPrefix extracts only (kind, mode, publicFrontendAPIHost).
+// Raw secret keys are NEVER copied or retained. For public publishable keys
+// (pk_live_<b64> / pk_test_<b64>), the base64 suffix encodes the public Clerk
+// Frontend API domain (e.g. "clerk.formepdf.com$").
+func classifyClerkKeyPrefix(raw string) (kind string, mode ClerkMode, feHost string) {
+	switch {
+	case strings.HasPrefix(raw, "pk_live_"):
+		return "publishable", ClerkModeLive, decodeClerkPublishableHost(strings.TrimPrefix(raw, "pk_live_"))
+	case strings.HasPrefix(raw, "pk_test_"):
+		return "publishable", ClerkModeTest, decodeClerkPublishableHost(strings.TrimPrefix(raw, "pk_test_"))
+	case strings.HasPrefix(raw, "sk_live_"):
+		return "secret", ClerkModeLive, ""
+	case strings.HasPrefix(raw, "sk_test_"):
+		return "secret", ClerkModeTest, ""
+	default:
+		return "", ClerkModeUnknown, ""
+	}
+}
+
+func decodeClerkPublishableHost(b64 string) string {
+	b64 = strings.TrimSpace(b64)
+	if b64 == "" {
+		return ""
+	}
+	var decoded []byte
+	var err error
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		decoded, err = enc.DecodeString(b64)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return ""
+	}
+	host := normalizeDomain(strings.TrimSuffix(strings.TrimSpace(string(decoded)), "$"))
+	if host == "" || !strings.Contains(host, ".") || strings.ContainsAny(host, " /\t\r\n") {
+		return ""
+	}
+	return host
 }
 
 func isEmailSenderVar(upper string) bool {

@@ -27,7 +27,8 @@ type SGState struct {
 }
 
 // ReadSecurityGroup looks up a security group by id ("sg-...") or name.
-// Read-only: ec2:DescribeSecurityGroups. A missing group is not an error.
+// Read-only: ec2:DescribeSecurityGroups. A missing group is not an error; an
+// ambiguous group-name match across multiple VPCs returns an error.
 func ReadSecurityGroup(ctx context.Context, cli *ec2.Client, ref string) (SGState, error) {
 	st := SGState{Ref: ref}
 
@@ -38,17 +39,25 @@ func ReadSecurityGroup(ctx context.Context, cli *ec2.Client, ref string) (SGStat
 		in.Filters = []ec2types.Filter{{Name: aws.String("group-name"), Values: []string{ref}}}
 	}
 
-	out, err := cli.DescribeSecurityGroups(ctx, in)
-	if err != nil {
-		if strings.Contains(err.Error(), "InvalidGroup.NotFound") || strings.Contains(err.Error(), "InvalidGroupId.Malformed") {
-			return st, nil
+	var all []ec2types.SecurityGroup
+	p := ec2.NewDescribeSecurityGroupsPaginator(cli, in)
+	for p.HasMorePages() {
+		out, err := p.NextPage(ctx)
+		if err != nil {
+			if strings.Contains(err.Error(), "InvalidGroup.NotFound") || strings.Contains(err.Error(), "InvalidGroupId.Malformed") {
+				return st, nil
+			}
+			return st, fmt.Errorf("ec2:DescribeSecurityGroups: %w", err)
 		}
-		return st, fmt.Errorf("ec2:DescribeSecurityGroups: %w", err)
+		all = append(all, out.SecurityGroups...)
 	}
-	if len(out.SecurityGroups) == 0 {
+	sg, ok, err := selectSecurityGroup(ref, all)
+	if err != nil {
+		return st, err
+	}
+	if !ok {
 		return st, nil
 	}
-	sg := out.SecurityGroups[0]
 	st.Found = true
 	st.ID = aws.ToString(sg.GroupId)
 	st.Name = aws.ToString(sg.GroupName)
@@ -80,4 +89,27 @@ func ReadSecurityGroup(ctx context.Context, cli *ec2.Client, ref string) (SGStat
 	sort.Ints(st.InboundPorts)
 	sort.Strings(st.InboundRanges)
 	return st, nil
+}
+
+// selectSecurityGroup picks the unique matching security group, returning an
+// ambiguity error when a group-name lookup matches multiple groups (e.g. across
+// VPCs) rather than silently picking the first one.
+func selectSecurityGroup(ref string, groups []ec2types.SecurityGroup) (ec2types.SecurityGroup, bool, error) {
+	switch len(groups) {
+	case 0:
+		return ec2types.SecurityGroup{}, false, nil
+	case 1:
+		return groups[0], true, nil
+	default:
+		desc := make([]string, len(groups))
+		for i, g := range groups {
+			vpc := aws.ToString(g.VpcId)
+			if vpc != "" {
+				desc[i] = fmt.Sprintf("%s (%s)", aws.ToString(g.GroupId), vpc)
+			} else {
+				desc[i] = aws.ToString(g.GroupId)
+			}
+		}
+		return ec2types.SecurityGroup{}, false, fmt.Errorf("ambiguous security group lookup for %q: %d matching groups (%s) — specify a security group id", ref, len(groups), strings.Join(desc, ", "))
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
@@ -82,8 +83,8 @@ type trustPrincipal struct {
 	Federated stringOrSlice `json:"Federated"`
 }
 
-// parseGitHubTrust returns whether any statement federates the GitHub OIDC
-// provider, and the set of allowed `sub` patterns across those statements.
+// parseGitHubTrust returns whether any Allow statement federates the GitHub
+// OIDC provider, and the set of allowed `sub` patterns across those statements.
 func parseGitHubTrust(doc string) (oidc bool, subs []string) {
 	var tp trustPolicy
 	if err := json.Unmarshal([]byte(doc), &tp); err != nil {
@@ -91,9 +92,12 @@ func parseGitHubTrust(doc string) (oidc bool, subs []string) {
 	}
 	const ghHost = "token.actions.githubusercontent.com"
 	for _, s := range tp.Statement {
+		if !strings.EqualFold(s.Effect, "Allow") {
+			continue
+		}
 		federatesGitHub := false
 		for _, f := range s.Principal.Federated {
-			if contains(f, ghHost) {
+			if strings.Contains(f, ghHost) {
 				federatesGitHub = true
 			}
 		}
@@ -103,7 +107,7 @@ func parseGitHubTrust(doc string) (oidc bool, subs []string) {
 		oidc = true
 		for _, byOp := range s.Condition {
 			for key, vals := range byOp {
-				if contains(key, ghHost+":sub") {
+				if strings.Contains(key, ghHost+":sub") {
 					subs = append(subs, vals...)
 				}
 			}
@@ -131,13 +135,4 @@ func (s *stringOrSlice) UnmarshalJSON(b []byte) error {
 	}
 	*s = []string{one}
 	return nil
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return len(sub) == 0
 }

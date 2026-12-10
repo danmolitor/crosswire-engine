@@ -6,23 +6,36 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 // The Cloudflare reader. All calls are GETs — read-only, needing only
 // zone:read and dns:read on the token. Nothing here mutates Cloudflare.
 
-const cfAPIBase = "https://api.cloudflare.com/client/v4"
+var (
+	cfAPIBase    = "https://api.cloudflare.com/client/v4"
+	cfHTTPClient = http.DefaultClient
+)
+
+const cfMaxZonePages = 100
 
 type cfZone struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
+type cfResultInfo struct {
+	Page       int `json:"page"`
+	PerPage    int `json:"per_page"`
+	TotalPages int `json:"total_pages"`
+}
+
 type cfZonesResponse struct {
-	Success bool     `json:"success"`
-	Result  []cfZone `json:"result"`
-	Errors  []struct {
+	Success    bool         `json:"success"`
+	Result     []cfZone     `json:"result"`
+	ResultInfo cfResultInfo `json:"result_info"`
+	Errors     []struct {
 		Message string `json:"message"`
 	} `json:"errors"`
 }
@@ -75,31 +88,35 @@ func ReadCloudflare(ctx context.Context, token, zone, recordName string) (CFStat
 }
 
 // ResolveZone picks the Cloudflare zone that a record name lives under, by
-// listing the zones the token can see and returning the longest zone name that
-// is a suffix of the record. This lets Verify work without the caller naming
-// the zone: a validation record like "_abc.staging.example.com" resolves to
-// whichever of example.com / staging.example.com the token actually holds.
+// listing all zones the token can see (paginated) and returning the longest
+// zone name that is a suffix of the record. This lets Verify work without the
+// caller naming the zone: a validation record like "_abc.staging.example.com"
+// resolves to whichever of example.com / staging.example.com the token actually
+// holds.
 func ResolveZone(ctx context.Context, token, recordName string) (string, error) {
-	recordName = strings.TrimSuffix(recordName, ".")
-	var res cfZonesResponse
-	if err := cfGet(ctx, token, cfAPIBase+"/zones?per_page=50", &res); err != nil {
+	zones, err := cfListAllZones(ctx, token)
+	if err != nil {
 		return "", err
 	}
-	if !res.Success {
-		return "", cfErr(res.Errors)
+	best := matchZone(zones, recordName)
+	if best == "" {
+		return "", fmt.Errorf("no Cloudflare zone visible to this token covers %q", strings.TrimSuffix(recordName, "."))
 	}
+	return best, nil
+}
+
+func matchZone(zones []cfZone, recordName string) string {
+	recordName = normalizeDomain(recordName)
 	best := ""
-	for _, z := range res.Result {
-		if z.Name == recordName || strings.HasSuffix(recordName, "."+z.Name) {
-			if len(z.Name) > len(best) {
+	for _, z := range zones {
+		zn := normalizeDomain(z.Name)
+		if zn == recordName || strings.HasSuffix(recordName, "."+zn) {
+			if len(zn) > len(best) {
 				best = z.Name
 			}
 		}
 	}
-	if best == "" {
-		return "", fmt.Errorf("no Cloudflare zone visible to this token covers %q", recordName)
-	}
-	return best, nil
+	return best
 }
 
 // CFZoneInfo is minimal identifying info for a Cloudflare zone (for setup's
@@ -109,33 +126,51 @@ type CFZoneInfo struct {
 	ID   string `json:"id"`
 }
 
-// ListCloudflareZones lists the zones the token can see. Read-only, Zone:Read —
-// the same GET /zones call ResolveZone already makes, so no new permission.
+// ListCloudflareZones lists all zones the token can see (paginated). Read-only,
+// Zone:Read — the same GET /zones call ResolveZone already makes, so no new
+// permission.
 func ListCloudflareZones(ctx context.Context, token string) ([]CFZoneInfo, error) {
-	var res cfZonesResponse
-	if err := cfGet(ctx, token, cfAPIBase+"/zones?per_page=50", &res); err != nil {
+	zones, err := cfListAllZones(ctx, token)
+	if err != nil {
 		return nil, err
 	}
-	if !res.Success {
-		return nil, cfErr(res.Errors)
-	}
-	out := make([]CFZoneInfo, 0, len(res.Result))
-	for _, z := range res.Result {
+	out := make([]CFZoneInfo, 0, len(zones))
+	for _, z := range zones {
 		out = append(out, CFZoneInfo{Name: z.Name, ID: z.ID})
 	}
 	return out, nil
 }
 
+func cfListAllZones(ctx context.Context, token string) ([]cfZone, error) {
+	var all []cfZone
+	for page := 1; page <= cfMaxZonePages; page++ {
+		var res cfZonesResponse
+		u := fmt.Sprintf("%s/zones?per_page=50&page=%d", cfAPIBase, page)
+		if err := cfGet(ctx, token, u, &res); err != nil {
+			return nil, err
+		}
+		if !res.Success {
+			return nil, cfErr(res.Errors)
+		}
+		all = append(all, res.Result...)
+		if res.ResultInfo.TotalPages == 0 || page >= res.ResultInfo.TotalPages || len(res.Result) == 0 {
+			break
+		}
+	}
+	return all, nil
+}
+
 func cfZoneID(ctx context.Context, token, domain string) (string, error) {
 	var res cfZonesResponse
-	if err := cfGet(ctx, token, cfAPIBase+"/zones?name="+domain, &res); err != nil {
+	if err := cfGet(ctx, token, cfAPIBase+"/zones?name="+url.QueryEscape(domain), &res); err != nil {
 		return "", err
 	}
 	if !res.Success {
 		return "", cfErr(res.Errors)
 	}
+	want := normalizeDomain(domain)
 	for _, z := range res.Result {
-		if z.Name == domain {
+		if normalizeDomain(z.Name) == want {
 			return z.ID, nil
 		}
 	}
@@ -143,17 +178,17 @@ func cfZoneID(ctx context.Context, token, domain string) (string, error) {
 }
 
 func cfRecord(ctx context.Context, token, zoneID, name string) (*cfDNSRecord, error) {
-	url := fmt.Sprintf("%s/zones/%s/dns_records?type=CNAME&name=%s", cfAPIBase, zoneID, name)
+	u := fmt.Sprintf("%s/zones/%s/dns_records?type=CNAME&name=%s", cfAPIBase, url.PathEscape(zoneID), url.QueryEscape(name))
 	var res cfDNSResponse
-	if err := cfGet(ctx, token, url, &res); err != nil {
+	if err := cfGet(ctx, token, u, &res); err != nil {
 		return nil, err
 	}
 	if !res.Success {
 		return nil, cfErr(res.Errors)
 	}
-	want := strings.TrimSuffix(name, ".")
+	want := normalizeDomain(name)
 	for i := range res.Result {
-		if strings.TrimSuffix(res.Result[i].Name, ".") == want {
+		if normalizeDomain(res.Result[i].Name) == want {
 			return &res.Result[i], nil
 		}
 	}
@@ -168,7 +203,7 @@ func cfGet(ctx context.Context, token, url string, dst any) error {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cfHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}

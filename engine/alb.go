@@ -58,55 +58,76 @@ func ReadALB(ctx context.Context, cli *elbv2.Client, name string) (ALBState, err
 		st.State = string(lb.State.Code)
 	}
 
-	lout, err := cli.DescribeListeners(ctx, &elbv2.DescribeListenersInput{
-		LoadBalancerArn: lb.LoadBalancerArn,
-	})
-	if err != nil {
-		return st, fmt.Errorf("elasticloadbalancing:DescribeListeners: %w", err)
-	}
-
-	var httpsListenerARN string
-	for _, l := range lout.Listeners {
-		if l.Protocol != elbv2types.ProtocolEnumHttps {
-			continue
+	var httpsListenerARNs []string
+	var listenerMarker *string
+	for {
+		lout, err := cli.DescribeListeners(ctx, &elbv2.DescribeListenersInput{
+			LoadBalancerArn: lb.LoadBalancerArn,
+			Marker:          listenerMarker,
+		})
+		if err != nil {
+			return st, fmt.Errorf("elasticloadbalancing:DescribeListeners: %w", err)
 		}
-		httpsListenerARN = aws.ToString(l.ListenerArn)
-		// The listener's own Certificates field carries the default cert.
-		for _, c := range l.Certificates {
-			if c.CertificateArn == nil {
+		for _, l := range lout.Listeners {
+			if l.Protocol != elbv2types.ProtocolEnumHttps {
 				continue
 			}
-			arn := aws.ToString(c.CertificateArn)
-			st.ListenerCertARNs = append(st.ListenerCertARNs, arn)
-			if c.IsDefault != nil && *c.IsDefault {
-				st.DefaultCertARN = arn
+			lARN := aws.ToString(l.ListenerArn)
+			httpsListenerARNs = append(httpsListenerARNs, lARN)
+			if st.ListenerARN == "" {
+				st.ListenerARN = lARN
+			}
+			// The listener's own Certificates field carries the default cert.
+			for _, c := range l.Certificates {
+				if c.CertificateArn == nil {
+					continue
+				}
+				arn := aws.ToString(c.CertificateArn)
+				if !slices.Contains(st.ListenerCertARNs, arn) {
+					st.ListenerCertARNs = append(st.ListenerCertARNs, arn)
+				}
+				if c.IsDefault != nil && *c.IsDefault && st.DefaultCertARN == "" {
+					st.DefaultCertARN = arn
+				}
 			}
 		}
-		break
+		if lout.NextMarker == nil || *lout.NextMarker == "" {
+			break
+		}
+		listenerMarker = lout.NextMarker
 	}
-	if httpsListenerARN == "" {
+	if len(httpsListenerARNs) == 0 {
 		return st, nil // no HTTPS listener
 	}
 	st.HTTPSListener = true
-	st.ListenerARN = httpsListenerARN
 
-	// Additional (SNI) certificates on the listener.
-	cout, err := cli.DescribeListenerCertificates(ctx, &elbv2.DescribeListenerCertificatesInput{
-		ListenerArn: aws.String(httpsListenerARN),
-	})
-	if err != nil {
-		return st, fmt.Errorf("elasticloadbalancing:DescribeListenerCertificates: %w", err)
-	}
-	for _, c := range cout.Certificates {
-		if c.CertificateArn == nil {
-			continue
-		}
-		arn := aws.ToString(c.CertificateArn)
-		if !slices.Contains(st.ListenerCertARNs, arn) {
-			st.ListenerCertARNs = append(st.ListenerCertARNs, arn)
-		}
-		if c.IsDefault != nil && *c.IsDefault && st.DefaultCertARN == "" {
-			st.DefaultCertARN = arn
+	// Additional (SNI) certificates across all HTTPS listeners (paginated).
+	for _, lARN := range httpsListenerARNs {
+		var certMarker *string
+		for {
+			cout, err := cli.DescribeListenerCertificates(ctx, &elbv2.DescribeListenerCertificatesInput{
+				ListenerArn: aws.String(lARN),
+				Marker:      certMarker,
+			})
+			if err != nil {
+				return st, fmt.Errorf("elasticloadbalancing:DescribeListenerCertificates: %w", err)
+			}
+			for _, c := range cout.Certificates {
+				if c.CertificateArn == nil {
+					continue
+				}
+				arn := aws.ToString(c.CertificateArn)
+				if !slices.Contains(st.ListenerCertARNs, arn) {
+					st.ListenerCertARNs = append(st.ListenerCertARNs, arn)
+				}
+				if c.IsDefault != nil && *c.IsDefault && st.DefaultCertARN == "" {
+					st.DefaultCertARN = arn
+				}
+			}
+			if cout.NextMarker == nil || *cout.NextMarker == "" {
+				break
+			}
+			certMarker = cout.NextMarker
 		}
 	}
 	return st, nil

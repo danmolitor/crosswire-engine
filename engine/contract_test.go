@@ -108,18 +108,32 @@ func TestACMDNSValidationContract_FailuresAreDistinct(t *testing.T) {
 	}
 }
 
-// An ISSUED cert is already validated, so neither a proxied nor an absent
-// validation record is a problem anymore.
-func TestACMDNSValidationContract_IssuedAlwaysPasses(t *testing.T) {
+// An ISSUED cert still relies on its DNS validation CNAME for automatic
+// renewal: missing, proxied, or mismatched records must FAIL rather than
+// silently passing, while a valid unproxied matching CNAME passes.
+func TestACMDNSValidationContract_IssuedChecksRenewalRecord(t *testing.T) {
 	aws := AWSState{Status: "ISSUED", ValidationName: testName, ValidationValue: testValue}
-	for _, cf := range []CFState{
-		{Found: true, Proxied: true, Content: testValue},
-		{Found: false},
-		{Found: true, Proxied: false, Content: testValue},
-	} {
-		if got := ACMDNSValidationContract(aws, cf); got.Status != StatusPass {
-			t.Errorf("ISSUED should pass, got %q with cf=%+v", got.Status, cf)
-		}
+	tests := []struct {
+		desc       string
+		cf         CFState
+		wantStatus Status
+		wantMode   FailureMode
+	}{
+		{"missing => FAIL (renewal at risk)", CFState{Zone: "example.com", Found: false}, StatusFail, FailureMissing},
+		{"proxied => FAIL (renewal at risk)", CFState{Zone: "example.com", Found: true, Proxied: true, Content: testValue}, StatusFail, FailureProxied},
+		{"mismatch => FAIL (renewal at risk)", CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue + "-broken"}, StatusFail, FailureMismatch},
+		{"present and unproxied => PASS", CFState{Zone: "example.com", Found: true, Proxied: false, Content: testValue}, StatusPass, FailureNone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			got := ACMDNSValidationContract(aws, tt.cf)
+			if got.Status != tt.wantStatus || got.FailureMode != tt.wantMode {
+				t.Errorf("got %s/%s, want %s/%s (observed %q)", got.Status, got.FailureMode, tt.wantStatus, tt.wantMode, got.Observed)
+			}
+			if tt.wantStatus == StatusFail && !strings.Contains(got.Observed, "auto-renewal") {
+				t.Errorf("ISSUED failure should note auto-renewal impact, got Observed=%q", got.Observed)
+			}
+		})
 	}
 }
 
@@ -158,7 +172,8 @@ func TestEvalACMDNS_UnknownNeverPass(t *testing.T) {
 	}{
 		{"aws unreadable", AWSState{}, errors.New("boom"), cfGood, nil, "could not read AWS"},
 		{"cert not found", AWSState{Found: false}, nil, cfGood, nil, "no ACM certificate found"},
-		{"no validation record", AWSState{Found: true, ValidationName: ""}, nil, cfGood, nil, "no DNS validation record"},
+		{"no validation record name", AWSState{Found: true, ValidationName: "", ValidationValue: testValue}, nil, cfGood, nil, "no DNS validation record"},
+		{"no validation record value", AWSState{Found: true, ValidationName: testName, ValidationValue: ""}, nil, cfGood, nil, "no DNS validation record"},
 		{"cloudflare unreadable", good, nil, CFState{}, errors.New("token bad"), "could not read Cloudflare"},
 	}
 	for _, tt := range tests {
@@ -179,5 +194,11 @@ func TestEvalACMDNS_UnknownNeverPass(t *testing.T) {
 	// Sanity: with everything readable and valid, it evaluates to a real verdict.
 	if cr := judgeACMDNS("example.com", good, nil, cfGood, nil); cr.Status != StatusPass {
 		t.Errorf("readable+valid should evaluate; got %q (%s)", cr.Status, cr.Reason)
+	}
+
+	// ISSUED cert with missing renewal record sets impact=renewal-at-risk.
+	issued := AWSState{Found: true, Status: "ISSUED", ValidationName: testName, ValidationValue: testValue}
+	if cr := judgeACMDNS("example.com", issued, nil, CFState{Zone: "example.com", Found: false}, nil); cr.Status != StatusFail || cr.Context["impact"] != "renewal-at-risk" {
+		t.Errorf("ISSUED missing renewal record: got status=%q context=%v", cr.Status, cr.Context)
 	}
 }

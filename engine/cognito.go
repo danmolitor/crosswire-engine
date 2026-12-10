@@ -86,10 +86,17 @@ func ReadCognito(ctx context.Context, cli *cip.Client, region, poolID string) (C
 	}
 
 	// Is a Google identity provider configured on this pool?
-	if idp, err := cli.DescribeIdentityProvider(ctx, &cip.DescribeIdentityProviderInput{
+	idp, err := cli.DescribeIdentityProvider(ctx, &cip.DescribeIdentityProviderInput{
 		UserPoolId:   aws.String(poolID),
 		ProviderName: aws.String("Google"),
-	}); err == nil && idp.IdentityProvider != nil {
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "ResourceNotFoundException") {
+			return st, nil // no Google IdP configured — not a read error
+		}
+		return st, fmt.Errorf("cognito-idp:DescribeIdentityProvider: %w", err)
+	}
+	if idp.IdentityProvider != nil {
 		st.GoogleIdPConfigured = true
 		st.GoogleClientID = idp.IdentityProvider.ProviderDetails["client_id"]
 	}

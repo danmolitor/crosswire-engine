@@ -71,17 +71,17 @@ func loadConfig(path string, required bool) (*fileConfig, error) {
 }
 
 // applyEnv applies the ambient settings the engine reads from the environment
-// (AWS profile/region, Cloudflare zone) from the config. Config drives these
-// when present.
+// (AWS profile/region, Cloudflare zone) from the config when not already set
+// in the environment, preserving standard precedence (flags > env > config).
 func (c *fileConfig) applyEnv() {
-	set := func(env, val string) {
-		if val != "" {
+	setIfUnset := func(env, val string) {
+		if val != "" && os.Getenv(env) == "" {
 			os.Setenv(env, val)
 		}
 	}
-	set("AWS_PROFILE", c.AWS.Profile)
-	set("AWS_REGION", c.AWS.Region)
-	set("CROSSWIRE_CF_ZONE", c.Cloudflare.Zone)
+	setIfUnset("AWS_PROFILE", c.AWS.Profile)
+	setIfUnset("AWS_REGION", c.AWS.Region)
+	setIfUnset("CROSSWIRE_CF_ZONE", c.Cloudflare.Zone)
 }
 
 // target returns the addressing Target keys this config provides.

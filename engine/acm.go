@@ -55,9 +55,11 @@ func ReadACM(ctx context.Context, cfg aws.Config, domain string) (AWSState, erro
 }
 
 // acmFindByDomain lists certificates (ISSUED or PENDING_VALIDATION) and returns
-// the ARN whose primary domain matches. Empty string if none match.
+// the ARN covering domain (exact primary domain/SAN match preferred over
+// single-label wildcard match). Empty string if none match; returns an error if
+// multiple certificates match ambiguously.
 func acmFindByDomain(ctx context.Context, cli *acm.Client, domain string) (string, error) {
-	domain = strings.TrimSuffix(domain, ".")
+	var summaries []acmtypes.CertificateSummary
 	p := acm.NewListCertificatesPaginator(cli, &acm.ListCertificatesInput{
 		CertificateStatuses: []acmtypes.CertificateStatus{
 			acmtypes.CertificateStatusIssued,
@@ -69,21 +71,87 @@ func acmFindByDomain(ctx context.Context, cli *acm.Client, domain string) (strin
 		if err != nil {
 			return "", err
 		}
-		for _, c := range page.CertificateSummaryList {
-			if strings.TrimSuffix(aws.ToString(c.DomainName), ".") == domain {
-				return aws.ToString(c.CertificateArn), nil
+		summaries = append(summaries, page.CertificateSummaryList...)
+	}
+	return selectACMCert(summaries, domain)
+}
+
+// selectACMCert chooses the unique certificate covering domain. Exact matches
+// (primary DomainName or SAN) take precedence over wildcard matches (*.parent).
+// Multiple matches at the winning tier return an ambiguity error rather than
+// guessing.
+func selectACMCert(summaries []acmtypes.CertificateSummary, domain string) (string, error) {
+	want := normalizeDomain(domain)
+	var exact, wildcard []string
+
+	for _, c := range summaries {
+		arn := aws.ToString(c.CertificateArn)
+		names := make([]string, 0, 1+len(c.SubjectAlternativeNameSummaries))
+		if d := aws.ToString(c.DomainName); d != "" {
+			names = append(names, d)
+		}
+		names = append(names, c.SubjectAlternativeNameSummaries...)
+
+		matchedExact := false
+		matchedWildcard := false
+		for _, n := range names {
+			nn := normalizeDomain(n)
+			if nn == want {
+				matchedExact = true
+				break
+			}
+			if acmWildcardMatches(nn, want) {
+				matchedWildcard = true
 			}
 		}
+		switch {
+		case matchedExact:
+			exact = append(exact, arn)
+		case matchedWildcard:
+			wildcard = append(wildcard, arn)
+		}
 	}
-	return "", nil
+
+	matches := exact
+	if len(matches) == 0 {
+		matches = wildcard
+	}
+	switch len(matches) {
+	case 0:
+		return "", nil
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("ambiguous ACM lookup for %q: %d matching certificates (%s)", domain, len(matches), strings.Join(matches, ", "))
+	}
+}
+
+func normalizeDomain(d string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+}
+
+// acmWildcardMatches reports whether an ACM wildcard name (e.g. "*.example.com")
+// covers domain (e.g. "api.example.com", but not "example.com" or
+// "a.b.example.com").
+func acmWildcardMatches(pattern, domain string) bool {
+	if !strings.HasPrefix(pattern, "*.") {
+		return false
+	}
+	suffix := pattern[1:] // ".example.com"
+	if !strings.HasSuffix(domain, suffix) {
+		return false
+	}
+	label := strings.TrimSuffix(domain, suffix)
+	return label != "" && !strings.Contains(label, ".")
 }
 
 // acmValidationRecord returns the CNAME name/value ACM expects for DNS
-// validation. It prefers the option matching domain, falls back to the first
-// DNS option. Trailing dots are trimmed so the values compare cleanly against
-// Cloudflare's.
+// validation. It prefers an exact domain match, then a wildcard match, falling
+// back to the first DNS option. Trailing dots are trimmed so the values compare
+// cleanly against Cloudflare's.
 func acmValidationRecord(opts []acmtypes.DomainValidation, domain string) (name, value string) {
-	domain = strings.TrimSuffix(domain, ".")
+	want := normalizeDomain(domain)
+	var wildcardName, wildcardValue string
 	var fallbackName, fallbackValue string
 	for _, opt := range opts {
 		if opt.ValidationMethod != acmtypes.ValidationMethodDns || opt.ResourceRecord == nil {
@@ -91,12 +159,19 @@ func acmValidationRecord(opts []acmtypes.DomainValidation, domain string) (name,
 		}
 		n := strings.TrimSuffix(aws.ToString(opt.ResourceRecord.Name), ".")
 		v := strings.TrimSuffix(aws.ToString(opt.ResourceRecord.Value), ".")
-		if strings.TrimSuffix(aws.ToString(opt.DomainName), ".") == domain {
+		optDomain := normalizeDomain(aws.ToString(opt.DomainName))
+		if optDomain == want {
 			return n, v
+		}
+		if wildcardName == "" && acmWildcardMatches(optDomain, want) {
+			wildcardName, wildcardValue = n, v
 		}
 		if fallbackName == "" {
 			fallbackName, fallbackValue = n, v
 		}
+	}
+	if wildcardName != "" {
+		return wildcardName, wildcardValue
 	}
 	return fallbackName, fallbackValue
 }

@@ -47,7 +47,7 @@ func judgeACMDNS(domain string, aws AWSState, awsErr error, cf CFState, cfErr er
 		cr.Status = StatusUnknown
 		cr.Reason = fmt.Sprintf("no ACM certificate found for %s", domain)
 		return cr
-	case aws.ValidationName == "":
+	case aws.ValidationName == "" || aws.ValidationValue == "":
 		cr.Status = StatusUnknown
 		cr.Reason = fmt.Sprintf("ACM cert for %s has no DNS validation record", domain)
 		return cr
@@ -63,5 +63,12 @@ func judgeACMDNS(domain string, aws AWSState, awsErr error, cf CFState, cfErr er
 	cr.Expected = res.Expected
 	cr.Observed = res.Observed
 	cr.Context = map[string]string{"acm_status": aws.Status}
+	if res.Status == StatusFail {
+		if aws.Status == "ISSUED" {
+			cr.Context["impact"] = "renewal-at-risk"
+		} else if aws.Status == "PENDING_VALIDATION" {
+			cr.Context["impact"] = "issuance-blocked"
+		}
+	}
 	return cr
 }

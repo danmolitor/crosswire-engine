@@ -68,11 +68,6 @@ func ReadALBRouting(ctx context.Context, cli *elbv2.Client, albName string) (Rou
 	st.ALBFound = true
 	lbArn := out.LoadBalancers[0].LoadBalancerArn
 
-	lout, err := cli.DescribeListeners(ctx, &elbv2.DescribeListenersInput{LoadBalancerArn: lbArn})
-	if err != nil {
-		return st, fmt.Errorf("elasticloadbalancing:DescribeListeners: %w", err)
-	}
-
 	seen := map[string]bool{}
 	add := func(actions []elbv2types.Action) {
 		for _, a := range actions {
@@ -80,15 +75,39 @@ func ReadALBRouting(ctx context.Context, cli *elbv2.Client, albName string) (Rou
 		}
 	}
 
-	for _, l := range lout.Listeners {
-		add(l.DefaultActions)
-		rout, err := cli.DescribeRules(ctx, &elbv2.DescribeRulesInput{ListenerArn: l.ListenerArn})
+	var listenerMarker *string
+	for {
+		lout, err := cli.DescribeListeners(ctx, &elbv2.DescribeListenersInput{
+			LoadBalancerArn: lbArn,
+			Marker:          listenerMarker,
+		})
 		if err != nil {
-			return st, fmt.Errorf("elasticloadbalancing:DescribeRules: %w", err)
+			return st, fmt.Errorf("elasticloadbalancing:DescribeListeners: %w", err)
 		}
-		for _, r := range rout.Rules {
-			add(r.Actions)
+		for _, l := range lout.Listeners {
+			add(l.DefaultActions)
+			var ruleMarker *string
+			for {
+				rout, err := cli.DescribeRules(ctx, &elbv2.DescribeRulesInput{
+					ListenerArn: l.ListenerArn,
+					Marker:      ruleMarker,
+				})
+				if err != nil {
+					return st, fmt.Errorf("elasticloadbalancing:DescribeRules: %w", err)
+				}
+				for _, r := range rout.Rules {
+					add(r.Actions)
+				}
+				if rout.NextMarker == nil || *rout.NextMarker == "" {
+					break
+				}
+				ruleMarker = rout.NextMarker
+			}
 		}
+		if lout.NextMarker == nil || *lout.NextMarker == "" {
+			break
+		}
+		listenerMarker = lout.NextMarker
 	}
 	for arn := range seen {
 		st.ForwardedTGARN = append(st.ForwardedTGARN, arn)

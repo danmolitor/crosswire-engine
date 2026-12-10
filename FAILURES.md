@@ -38,6 +38,16 @@ in real engineering incidents rather than speculative checks.
   * A cert is `ISSUED` in ACM while the ALB's HTTPS listener serves a different cert (or no HTTPS listener exists); or an ALB's listener rules forward to a different target group than expected.
   * **Detected by:** `ACM_SNI_ATTACHMENT` (`listener-missing`, `not-attached`, `wrong-cert-serving`) and `ALB_ROUTES_TO_TG` (`no-rule-match`, `wrong-target-group`).
 
+### 5. Live TLS Certificate Chain & Expiry (`TLS_LIVE_PRESENTATION`)
+* **Expired certificates & broken intermediate chains** — [IPinfo: Post-Mortem — September 17th API Outage](https://ipinfo.io/blog/post-mortem-september-17th-api-outage) · [Shopify: That Old Certificate Expired and Started an Outage](https://shopify.engineering/that-old-certificate-expired-and-started-an-outage-this-is-what-happened-next)
+  * Live HTTPS endpoints serving expired, soon-to-expire, mismatched, or untrusted certificate chains.
+  * **Detected by:** `TLS_LIVE_PRESENTATION` (`handshake-failed`, `cert-expired`, `cert-expiring-soon`, `hostname-mismatch`, `untrusted-chain` evaluated on the successfully validated x509 chain; inconclusive network errors map to `UNKNOWN`).
+
+### 6. Cloudflare CNAME ↔ AWS ALB Origin (`CLOUDFLARE_ALB_ORIGIN`)
+* **Stale DNS CNAME after ALB replacement or inactive ALB** — `terravue` production scar tissue
+  * A Cloudflare CNAME continues pointing to an old ALB hostname after replacement or points at an inactive load balancer.
+  * **Detected by:** `CLOUDFLARE_ALB_ORIGIN` (`missing`, `wrong-origin`, `alb-not-active`; an ALB absent from the scanned account/region yields `UNKNOWN` rather than assuming a dangling origin).
+
 ---
 
 ## Planned High-Signal Contracts (Phase 3 Queue)
@@ -48,6 +58,5 @@ in real engineering incidents rather than speculative checks.
 | [Stripe: Webhooks — Connection to remote host denied](https://support.stripe.com/questions/webhooks-how-to-investigate-and-fix-connection-to-remote-host-denied) | Stripe registered webhook destinations ↔ live DNS / TLS / public reachability (before Stripe disables the endpoint) | `STRIPE_WEBHOOK_REACHABILITY` |
 | [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem) | DNS delegation / authoritative nameservers & email auth (SPF/DKIM/DMARC) | `RESEND_DNS_VERIFICATION`, `DNS_DELEGATION_HEALTH` |
 | [Slack: The Case of the Recursive Resolvers](https://slack.engineering/what-happened-during-slacks-dnssec-rollout/) | Registrar DS records ↔ authoritative DNSKEY / DNSSEC chain | `DNSSEC_CHAIN_CONSISTENCY` |
-| [Shopify: That Old Certificate Expired and Started an Outage](https://shopify.engineering/that-old-certificate-expired-and-started-an-outage-this-is-what-happened-next) | Live TLS certificate presentation, chain validity, expiry & SAN match | `TLS_LIVE_PRESENTATION` |
-| `terravue` scar tissue / modern SaaS custom domains | Cloudflare DNS ↔ ALB / Vercel / Railway origin | `CLOUDFLARE_ALB_ORIGIN`, `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS` |
+| `terravue` scar tissue / modern SaaS custom domains | Cloudflare DNS ↔ Vercel / Railway origin | `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS` |
 | `terravue` scar tissue / VPC ingress mismatches | ALB security group ↔ target EC2 security group on target group port | `ALB_EC2_SG_ACCESS` |

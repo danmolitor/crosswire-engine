@@ -64,6 +64,9 @@ func init() {
 	RegisterProvider("google", func(ctx context.Context, cfg RunConfig) Provider {
 		return newGoogleProvider()
 	})
+	RegisterProvider("tls", func(ctx context.Context, cfg RunConfig) Provider {
+		return newTLSProvider()
+	})
 }
 
 // Providers holds the memoized, read-only provider handles for one Verify run.
@@ -169,6 +172,18 @@ func (p *Providers) google(ctx context.Context) (*GoogleProvider, error) {
 		return nil, errors.New("registered google provider has unexpected type")
 	}
 	return gp, nil
+}
+
+func (p *Providers) tls(ctx context.Context) (*TLSProvider, error) {
+	inst, err := p.Get(ctx, "tls")
+	if err != nil {
+		return nil, err
+	}
+	tp, ok := inst.(*TLSProvider)
+	if !ok {
+		return nil, errors.New("registered tls provider has unexpected type")
+	}
+	return tp, nil
 }
 
 // --- AWS (multi-region, thread-safe, memoized) ---
@@ -668,6 +683,53 @@ func (p *GoogleProvider) Health() ProviderRead {
 		return ProviderRead{Provider: "google", Readable: false, Detail: p.readErr.Error()}
 	}
 	return ProviderRead{Provider: "google", Readable: true, Detail: "live authorize-endpoint probe (unauthenticated, read-only)"}
+}
+
+// --- TLS (live unauthenticated TLS handshake probe) ---
+
+type TLSProvider struct {
+	mu      sync.Mutex
+	probes  map[string]tlsProbeMemo
+	readErr error
+}
+
+type tlsProbeMemo struct {
+	st  TLSProbeState
+	err error
+}
+
+func newTLSProvider() *TLSProvider {
+	return &TLSProvider{probes: map[string]tlsProbeMemo{}}
+}
+
+func (p *TLSProvider) Name() string { return "tls" }
+
+func (p *TLSProvider) Probe(ctx context.Context, host string) (TLSProbeState, error) {
+	key := normalizeDomain(host)
+	p.mu.Lock()
+	if m, ok := p.probes[key]; ok {
+		p.mu.Unlock()
+		return m.st, m.err
+	}
+	p.mu.Unlock()
+
+	st, err := ProbeTLS(ctx, host)
+	p.mu.Lock()
+	p.probes[key] = tlsProbeMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return st, err
+}
+
+func (p *TLSProvider) Health() ProviderRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.readErr != nil {
+		return ProviderRead{Provider: "tls", Readable: false, Detail: p.readErr.Error()}
+	}
+	return ProviderRead{Provider: "tls", Readable: true, Detail: "live TLS:443 probe (unauthenticated, read-only)"}
 }
 
 // --- Cloudflare ---

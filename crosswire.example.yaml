@@ -47,6 +47,9 @@ environments:
       - name: /app/config/key
     cf_records:
       - name: app.example.com
+        alb: prod-alb         # optional: pairs CNAME with ALB for CLOUDFLARE_ALB_ORIGIN
+    tls_hosts:
+      - host: example.com     # TLS_LIVE_PRESENTATION (live HTTPS:443 validated-chain check)
 
   staging:
     aws:

@@ -189,6 +189,8 @@ func verifyToolSchema() map[string]any {
 				"cf_expect_target":  strProp("Asserted CNAME target for DNS_CNAME."),
 				"cf_expect_proxied": strProp("Optional asserted proxy status for DNS_CNAME (\"true\" or \"false\")."),
 				"cognito_pool":      strProp("Target Cognito user pool id for CALLBACK_REGISTERED."),
+				"tls_host":          strProp("HTTPS hostname for TLS_LIVE_PRESENTATION."),
+				"tls_min_days":      strProp("Optional minimum remaining validity days for TLS_LIVE_PRESENTATION (default: \"14\")."),
 			},
 		},
 	}
@@ -285,6 +287,8 @@ func callVerify(raw json.RawMessage) map[string]any {
 		CFExpectTarget  string   `json:"cf_expect_target"`
 		CFExpectProxied string   `json:"cf_expect_proxied"`
 		CognitoPool     string   `json:"cognito_pool"`
+		TLSHost         string   `json:"tls_host"`
+		TLSMinDays      string   `json:"tls_min_days"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -313,6 +317,8 @@ func callVerify(raw json.RawMessage) map[string]any {
 		CFExpectTarget:  args.CFExpectTarget,
 		CFExpectProxied: args.CFExpectProxied,
 		CognitoPool:     args.CognitoPool,
+		TLSHost:         args.TLSHost,
+		TLSMinDays:      args.TLSMinDays,
 	}
 
 	// Only auto-load ./crosswire.yaml when config_path is explicit OR no direct

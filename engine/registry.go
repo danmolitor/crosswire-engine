@@ -36,6 +36,8 @@ func init() {
 		securityGroupContract{},
 		ssmEnvContract{},
 		callbackRegisteredContract{},
+		tlsPresentationContract{},
+		cfALBOriginContract{},
 	)
 }
 

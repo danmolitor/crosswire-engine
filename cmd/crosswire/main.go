@@ -95,6 +95,9 @@ func main() {
 	case "verify":
 		runVerifyCLI(os.Args[2:])
 		return
+	case "discover":
+		runDiscoverCLI(os.Args[2:])
+		return
 	default:
 		usage()
 		os.Exit(2)
@@ -125,6 +128,7 @@ func runVerifyCLI(args []string) {
 	ssmParam := fs.String("ssm-param", "", "SSM parameter name (or config)")
 	cfRecord := fs.String("cf-record", "", "Cloudflare CNAME name (or config)")
 	cognitoPool := fs.String("cognito-pool", "", "Cognito user pool id (or config)")
+	tlsHost := fs.String("tls-host", "", "HTTPS hostname for TLS_LIVE_PRESENTATION (or config)")
 
 	// Call-time asserted-value / counterpart flags — never stored in config.
 	targetGroup := fs.String("target-group", "", "ALB_ROUTES_TO_TG: intended target group (call-time flag)")
@@ -133,6 +137,7 @@ func runVerifyCLI(args []string) {
 	expectValue := fs.String("expect-value", "", "SSM_PARAMETER: asserted parameter value")
 	cfExpectTarget := fs.String("cf-expect-target", "", "DNS_CNAME: asserted CNAME target")
 	cfExpectProxied := fs.String("cf-expect-proxied", "", "DNS_CNAME: asserted proxy status (true|false)")
+	tlsMinDays := fs.String("tls-min-days", "", "TLS_LIVE_PRESENTATION: minimum valid days before warning (default: 14)")
 
 	_ = fs.Parse(args)
 
@@ -161,12 +166,14 @@ func runVerifyCLI(args []string) {
 		SSMParam:        *ssmParam,
 		CFRecord:        *cfRecord,
 		CognitoPool:     *cognitoPool,
+		TLSHost:         *tlsHost,
 		TargetGroup:     *targetGroup,
 		InstanceProfile: *instProfile,
 		ExpectPorts:     *expectPorts,
 		ExpectValue:     *expectValue,
 		CFExpectTarget:  *cfExpectTarget,
 		CFExpectProxied: *cfExpectProxied,
+		TLSMinDays:      *tlsMinDays,
 	}
 
 	contracts := splitList(*contractSel)
@@ -287,7 +294,8 @@ func exitCode(s engine.Status) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: crosswire verify [--config crosswire.yaml] [--env <envs>] [--contract <name>] [--json] [flags]")
+	fmt.Fprintln(os.Stderr, "usage: crosswire discover [--regions us-east-1,us-east-2] [--no-verify] [--write crosswire.yaml] [--json]")
+	fmt.Fprintln(os.Stderr, "       crosswire verify [--config crosswire.yaml] [--env <envs>] [--contract <name>] [--json] [flags]")
 	fmt.Fprintln(os.Stderr, "       crosswire setup [--config crosswire.yaml]             # interactive picker -> crosswire.yaml")
 	fmt.Fprintln(os.Stderr, "       crosswire permissions [--config crosswire.yaml]       # print minimum read-only IAM policy & scopes")
 	fmt.Fprintln(os.Stderr, "       crosswire mcp [--print-config]                        # MCP stdio server (or print client config)")

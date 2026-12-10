@@ -23,9 +23,20 @@ go install github.com/danmolitor/crosswire-engine/cmd/crosswire@latest
 crosswire --version
 ```
 
-One binary gives you everything: `crosswire setup`, `crosswire verify`, `crosswire permissions`, `crosswire mcp`, and `crosswire ci`.
+One binary gives you everything: `crosswire discover`, `crosswire setup`, `crosswire verify`, `crosswire permissions`, `crosswire mcp`, and `crosswire ci`.
 
-### 2. Run interactive setup (read-only)
+### 2. Discover & verify in one command (zero config)
+
+```bash
+crosswire discover                                       # discovers + verifies + shows coverage gaps
+crosswire discover --regions us-east-1,us-east-2         # scan multiple AWS regions
+crosswire discover --no-verify                           # inspect proposed contracts without evaluating
+crosswire discover --write crosswire.yaml                # discover, verify, and save secret-free v2 YAML
+```
+
+`crosswire discover` scans your ambient AWS credentials, Cloudflare zones/CNAMEs, and local `.github/workflows/*.yml` in parallel (strictly read-only), distinguishes **`confirmed`** relationships from **`inferred`** associations, evaluates every discovered contract through the deterministic verification engine, and reports explicit **coverage gaps**.
+
+### 3. Or configure explicitly with interactive setup
 
 ```bash
 crosswire setup
@@ -171,16 +182,18 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 
 ---
 
-## Contracts (9 live-proven)
+## Contracts (11 implemented)
 
 | Contract | Kind | Method | Providers | Target keys | Failure modes |
 |---|---|---|---|---|---|
 | `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` · `caa-blocked` *(issuance, renewal & CAA)* |
 | `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
+| `CLOUDFLARE_ALB_ORIGIN` | Relational | API | Cloudflare ↔ AWS ALB | `cf-record` + `alb` | `missing` · `wrong-origin` · `alb-not-active` *(absent ALB yields UNKNOWN)* |
 | `ALB_ROUTES_TO_TG` | Relational | API | AWS (ALB ↔ TG) | `alb` + `target-group`✳ | `no-rule-match` · `wrong-target-group` |
 | `EC2_INSTANCE_PROFILE` | Relational | API | AWS (EC2 ↔ IAM) | `ec2` + `instance-profile`✳ | `none-attached` · `wrong-profile-attached` |
 | `GITHUB_OIDC_ASSUMES_ROLE` | Relational | API | GitHub Workflow ↔ AWS IAM | `iam-role` + `github-repo` (+ `github-branch`, `github-workflow`) | `missing-id-token-permission` · `workflow-role-mismatch` · `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` · `wrong-subject-scope` |
 | `CALLBACK_REGISTERED` | Relational | Probe | AWS Cognito ↔ Google | `cognito-pool` | `not-registered` *(live unauthenticated Google authorize probe)* |
+| `TLS_LIVE_PRESENTATION` | Behavioral | Probe | TLS:443 | `tls-host` (+ `tls-min-days`✳) | `handshake-failed` · `cert-expired` · `cert-expiring-soon` · `hostname-mismatch` · `untrusted-chain` |
 | `DNS_CNAME` | Assertion | API | Cloudflare | `cf-record` + `cf-expect-target`✳ (+ `cf-expect-proxied`✳) | `missing` · `wrong-target` · `proxy-mismatch` |
 | `SECURITY_GROUP_PORTS` | Assertion | API | AWS | `security-group` + `expect-ports`✳ | `unexpected-port` · `missing-port` |
 | `SSM_PARAMETER` | Assertion | API | AWS | `ssm-param` + `expect-value`✳ | `missing-parameter` · `value-mismatch` *(values always redacted)* |

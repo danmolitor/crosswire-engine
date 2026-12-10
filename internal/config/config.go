@@ -63,6 +63,7 @@ type Environment struct {
 	SecurityGroups []SGTarget       `yaml:"security_groups,omitempty"`
 	SSMParams      []SSMTarget      `yaml:"ssm_params,omitempty"`
 	CFRecords      []CFRecordTarget `yaml:"cf_records,omitempty"`
+	TLSHosts       []TLSHostTarget  `yaml:"tls_hosts,omitempty"`
 }
 
 type DomainTarget struct {
@@ -109,6 +110,12 @@ type SSMTarget struct {
 type CFRecordTarget struct {
 	Name   string `yaml:"name"`
 	CFZone string `yaml:"cf_zone,omitempty"`
+	ALB    string `yaml:"alb,omitempty"`    // optional pairing for CLOUDFLARE_ALB_ORIGIN
+	Region string `yaml:"region,omitempty"` // AWS region for paired ALB
+}
+
+type TLSHostTarget struct {
+	Host string `yaml:"host"`
 }
 
 // Overrides carries explicit CLI/MCP call-time overrides and call-time
@@ -132,6 +139,7 @@ type Overrides struct {
 	SSMParam      string
 	CFRecord      string
 	CognitoPool   string
+	TLSHost       string
 
 	// Call-time assertion / expected-counterpart flags (never stored in config).
 	TargetGroup     string
@@ -140,12 +148,14 @@ type Overrides struct {
 	ExpectValue     string
 	CFExpectTarget  string
 	CFExpectProxied string
+	TLSMinDays      string
 }
 
 // HasAddressingOverride reports whether any addressing flag was explicitly passed.
 func (o Overrides) HasAddressingOverride() bool {
 	return o.Domain != "" || o.ALB != "" || o.EC2 != "" || o.IAMRole != "" ||
-		o.SecurityGroup != "" || o.SSMParam != "" || o.CFRecord != "" || o.CognitoPool != ""
+		o.SecurityGroup != "" || o.SSMParam != "" || o.CFRecord != "" || o.CognitoPool != "" ||
+		o.TLSHost != ""
 }
 
 // Load reads a v2 crosswire.yaml file. If required is false and the file does
@@ -446,13 +456,16 @@ func (f *File) BuildRuns(envFilter []string, ov Overrides, explicitContracts boo
 			}
 		}
 
-		// Cloudflare CNAME records -> DNS_CNAME (needs --cf-expect-target at call time).
-		if ov.CFExpectTarget != "" || explicitContracts {
-			for _, rec := range env.CFRecords {
-				if rec.Name == "" {
-					continue
-				}
+		// Cloudflare CNAME records -> CLOUDFLARE_ALB_ORIGIN (when alb paired) and/or DNS_CNAME.
+		for _, rec := range env.CFRecords {
+			if rec.Name == "" {
+				continue
+			}
+			if rec.ALB != "" || ov.CFExpectTarget != "" || explicitContracts {
 				t := engine.Target{"cf-record": rec.Name}
+				if rec.ALB != "" {
+					t["alb"] = rec.ALB
+				}
 				if ov.CFExpectTarget != "" {
 					t["cf-expect-target"] = ov.CFExpectTarget
 				}
@@ -463,10 +476,27 @@ func (f *File) BuildRuns(envFilter []string, ov Overrides, explicitContracts boo
 					Env:    envName,
 					Target: t,
 					Config: engine.RunConfig{
+						AWSProfile:     envProfile,
+						AWSRegion:      resolveRegion(rec.Region),
 						CloudflareZone: resolveZone(rec.CFZone),
 					},
 				})
 			}
+		}
+
+		// TLS hosts -> TLS_LIVE_PRESENTATION.
+		for _, th := range env.TLSHosts {
+			if th.Host == "" {
+				continue
+			}
+			t := engine.Target{"tls-host": th.Host}
+			if ov.TLSMinDays != "" {
+				t["tls-min-days"] = ov.TLSMinDays
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: t,
+			})
 		}
 	}
 
@@ -512,6 +542,8 @@ func directRun(env string, ov Overrides, rc engine.RunConfig) engine.TargetRun {
 	put("ssm-param", ov.SSMParam)
 	put("cf-record", ov.CFRecord)
 	put("cognito-pool", ov.CognitoPool)
+	put("tls-host", ov.TLSHost)
+	put("tls-min-days", ov.TLSMinDays)
 	put("expect-ports", ov.ExpectPorts)
 	put("expect-value", ov.ExpectValue)
 	put("cf-expect-target", ov.CFExpectTarget)

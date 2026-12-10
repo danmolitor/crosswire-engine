@@ -54,11 +54,21 @@ type cfDNSRecord struct {
 }
 
 type cfDNSResponse struct {
-	Success bool          `json:"success"`
-	Result  []cfDNSRecord `json:"result"`
-	Errors  []struct {
+	Success    bool          `json:"success"`
+	Result     []cfDNSRecord `json:"result"`
+	ResultInfo cfResultInfo  `json:"result_info"`
+	Errors     []struct {
 		Message string `json:"message"`
 	} `json:"errors"`
+}
+
+// CFRecordInfo is minimal identifying info for a Cloudflare DNS CNAME record
+// (used by discovery).
+type CFRecordInfo struct {
+	Zone    string `json:"zone"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Proxied bool   `json:"proxied"`
 }
 
 // ReadCloudflare is the Cloudflare reader. Given a zone name and a record name,
@@ -234,6 +244,34 @@ func ListCloudflareZones(ctx context.Context, token string) ([]CFZoneInfo, error
 		out = append(out, CFZoneInfo{Name: z.Name, ID: z.ID})
 	}
 	return out, nil
+}
+
+// ListCloudflareCNAMEs lists all CNAME records in zoneID (paginated). Read-only:
+// dns:read — no new permission required.
+func ListCloudflareCNAMEs(ctx context.Context, token, zoneID, zoneName string) ([]CFRecordInfo, error) {
+	var all []CFRecordInfo
+	for page := 1; page <= cfMaxZonePages; page++ {
+		var res cfDNSResponse
+		u := fmt.Sprintf("%s/zones/%s/dns_records?type=CNAME&per_page=100&page=%d", cfAPIBase, url.PathEscape(zoneID), page)
+		if err := cfGet(ctx, token, u, &res); err != nil {
+			return nil, err
+		}
+		if !res.Success {
+			return nil, cfErr(res.Errors)
+		}
+		for _, r := range res.Result {
+			all = append(all, CFRecordInfo{
+				Zone:    zoneName,
+				Name:    strings.TrimSuffix(r.Name, "."),
+				Content: strings.TrimSuffix(r.Content, "."),
+				Proxied: r.Proxied,
+			})
+		}
+		if res.ResultInfo.TotalPages == 0 || page >= res.ResultInfo.TotalPages || len(res.Result) == 0 {
+			break
+		}
+	}
+	return all, nil
 }
 
 func cfListAllZones(ctx context.Context, token string) ([]cfZone, error) {

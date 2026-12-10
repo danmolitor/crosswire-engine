@@ -78,6 +78,17 @@ const (
 	// CALLBACK_REGISTERED mode (pool-domain-unreadable / no-google-idp /
 	// probe-inconclusive / request-failed are UNKNOWN reasons, not FAIL modes).
 	FailureNotRegistered FailureMode = "not-registered" // Google rejected the redirect_uri (redirect_uri_mismatch)
+
+	// TLS_LIVE_PRESENTATION modes.
+	FailureHandshakeFailed  FailureMode = "handshake-failed"   // TCP 443 answered, but TLS handshake failed
+	FailureCertExpired      FailureMode = "cert-expired"       // certificate in chain is expired or not yet valid
+	FailureCertExpiringSoon FailureMode = "cert-expiring-soon" // validated chain expires within threshold
+	FailureHostnameMismatch FailureMode = "hostname-mismatch"  // presented cert does not cover host
+	FailureUntrustedChain   FailureMode = "untrusted-chain"    // self-signed, untrusted root, or missing intermediate
+
+	// CLOUDFLARE_ALB_ORIGIN modes (missing is shared with ACM_DNS_VALIDATION).
+	FailureWrongOrigin  FailureMode = "wrong-origin"   // CNAME points to a different target than the ALB DNS name
+	FailureALBNotActive FailureMode = "alb-not-active" // ALB provisioning state is not active
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a
@@ -165,12 +176,14 @@ type ContractMeta struct {
 	OutOfScope        string            `json:"out_of_scope"`
 }
 
-// TargetRun binds one Target (addressing keys) to an optional environment label
-// and per-run scope overrides (region, profile, Cloudflare zone).
+// TargetRun binds one Target (addressing keys) to an optional environment label,
+// optional per-run contract restriction, and per-run scope overrides (region,
+// profile, Cloudflare zone).
 type TargetRun struct {
-	Env    string
-	Target Target
-	Config RunConfig
+	Env       string
+	Target    Target
+	Contracts []string  // optional per-run contract filter; empty runs all applicable
+	Config    RunConfig
 }
 
 // ContractResult is one contract's entry in a Report.

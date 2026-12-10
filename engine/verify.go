@@ -77,8 +77,20 @@ func VerifyBatch(ctx context.Context, runs []TargetRun, baseCfg RunConfig, names
 		effCfg := run.Config.MergeOver(baseCfg)
 		t := withScopeKeys(run.Target, effCfg)
 
+		var runOnly map[string]bool
+		if len(run.Contracts) > 0 {
+			var rErr error
+			runOnly, rErr = parseContractSelection(run.Contracts)
+			if rErr != nil {
+				return Report{}, rErr
+			}
+		}
+
 		for _, c := range registry {
 			if only != nil && !only[c.Name()] {
+				continue
+			}
+			if runOnly != nil && !runOnly[c.Name()] {
 				continue
 			}
 			missing := missingKeys(c, t)
@@ -90,7 +102,7 @@ func VerifyBatch(ctx context.Context, runs []TargetRun, baseCfg RunConfig, names
 				for _, prov := range c.Providers() {
 					needed[prov] = true
 				}
-			case only != nil:
+			case only != nil || runOnly != nil:
 				meta := c.Meta()
 				results = append(results, ContractResult{
 					Env:               run.Env,

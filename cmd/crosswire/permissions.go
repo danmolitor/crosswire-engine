@@ -23,6 +23,7 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	awsSet := map[string]bool{}
 	cfSet := map[string]bool{}
 	hasGoogle := false
+	hasTLS := false
 	names := make([]string, 0, len(metas))
 
 	for _, m := range metas {
@@ -38,6 +39,9 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 		for _, p := range m.Providers {
 			if p == "google" {
 				hasGoogle = true
+			}
+			if p == "tls" {
+				hasTLS = true
 			}
 		}
 	}
@@ -78,6 +82,12 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	if hasGoogle {
 		fmt.Fprintln(w, "Google:")
 		fmt.Fprintln(w, "  No credentials required (unauthenticated read-only authorize-endpoint probe).")
+		fmt.Fprintln(w)
+	}
+
+	if hasTLS {
+		fmt.Fprintln(w, "TLS:")
+		fmt.Fprintln(w, "  No credentials required (unauthenticated read-only TLS:443 probe).")
 		fmt.Fprintln(w)
 	}
 

@@ -21,8 +21,10 @@ var (
 const cfMaxZonePages = 100
 
 type cfZone struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Status      string   `json:"status"`
+	NameServers []string `json:"name_servers"`
 }
 
 type cfResultInfo struct {
@@ -62,13 +64,34 @@ type cfDNSResponse struct {
 	} `json:"errors"`
 }
 
-// CFRecordInfo is minimal identifying info for a Cloudflare DNS CNAME record
+// CFRecordInfo is minimal identifying info for a Cloudflare DNS record
 // (used by discovery).
 type CFRecordInfo struct {
 	Zone    string `json:"zone"`
+	Type    string `json:"type"`
 	Name    string `json:"name"`
 	Content string `json:"content"`
 	Proxied bool   `json:"proxied"`
+}
+
+// CFZoneState captures Cloudflare's authoritative status and assigned
+// nameservers for one zone. Read-only: zone:read.
+type CFZoneState struct {
+	Zone        string   `json:"zone"`
+	Found       bool     `json:"found"`
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	NameServers []string `json:"name_servers"`
+}
+
+// EmailDNSState captures the MX, SPF (TXT at domain), and DMARC (TXT at
+// _dmarc.<domain>) records observed in Cloudflare for a domain. Read-only.
+type EmailDNSState struct {
+	Zone         string   `json:"zone"`
+	Domain       string   `json:"domain"`
+	MXRecords    []string `json:"mx_records,omitempty"`
+	SPFRecords   []string `json:"spf_records,omitempty"`
+	DMARCRecords []string `json:"dmarc_records,omitempty"`
 }
 
 // ReadCloudflare is the Cloudflare reader. Given a zone name and a record name,
@@ -224,11 +247,13 @@ func matchZone(zones []cfZone, recordName string) string {
 	return best
 }
 
-// CFZoneInfo is minimal identifying info for a Cloudflare zone (for setup's
-// picker).
+// CFZoneInfo is minimal identifying info for a Cloudflare zone (for setup and
+// discovery).
 type CFZoneInfo struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
+	Name        string   `json:"name"`
+	ID          string   `json:"id"`
+	Status      string   `json:"status,omitempty"`
+	NameServers []string `json:"name_servers,omitempty"`
 }
 
 // ListCloudflareZones lists all zones the token can see (paginated). Read-only,
@@ -241,9 +266,159 @@ func ListCloudflareZones(ctx context.Context, token string) ([]CFZoneInfo, error
 	}
 	out := make([]CFZoneInfo, 0, len(zones))
 	for _, z := range zones {
-		out = append(out, CFZoneInfo{Name: z.Name, ID: z.ID})
+		ns := make([]string, 0, len(z.NameServers))
+		for _, n := range z.NameServers {
+			if hn := normalizeDomain(n); hn != "" {
+				ns = append(ns, hn)
+			}
+		}
+		out = append(out, CFZoneInfo{Name: z.Name, ID: z.ID, Status: z.Status, NameServers: ns})
 	}
 	return out, nil
+}
+
+// ReadCloudflareZone fetches Cloudflare's authoritative status and assigned
+// nameservers for a zone. Read-only: zone:read.
+func ReadCloudflareZone(ctx context.Context, token, zone string) (CFZoneState, error) {
+	st := CFZoneState{Zone: normalizeDomain(zone)}
+	var res cfZonesResponse
+	if err := cfGet(ctx, token, cfAPIBase+"/zones?name="+url.QueryEscape(st.Zone), &res); err != nil {
+		return st, err
+	}
+	if !res.Success {
+		return st, cfErr(res.Errors)
+	}
+	for _, z := range res.Result {
+		if normalizeDomain(z.Name) == st.Zone {
+			st.Found = true
+			st.ID = z.ID
+			st.Status = z.Status
+			for _, n := range z.NameServers {
+				if hn := normalizeDomain(n); hn != "" {
+					st.NameServers = append(st.NameServers, hn)
+				}
+			}
+			return st, nil
+		}
+	}
+	return st, nil
+}
+
+// ReadCloudflareEmailDNS reads MX and TXT records at domain plus TXT records
+// at _dmarc.<domain> to extract MX, SPF (v=spf1), and DMARC (v=DMARC1) state.
+// Read-only: zone:read + dns:read.
+func ReadCloudflareEmailDNS(ctx context.Context, token, zone, domain string) (EmailDNSState, error) {
+	d := normalizeDomain(domain)
+	st := EmailDNSState{Zone: zone, Domain: d}
+
+	zoneID, err := cfZoneID(ctx, token, zone)
+	if err != nil {
+		return st, err
+	}
+	if zoneID == "" {
+		return st, fmt.Errorf("zone %q not visible to this Cloudflare token (needs zone:read)", zone)
+	}
+
+	mxRecs, err := cfRecordsByTypeAndName(ctx, token, zoneID, "MX", d)
+	if err != nil {
+		return st, err
+	}
+	for _, r := range mxRecs {
+		st.MXRecords = append(st.MXRecords, strings.TrimSuffix(r.Content, "."))
+	}
+
+	txtRecs, err := cfRecordsByTypeAndName(ctx, token, zoneID, "TXT", d)
+	if err != nil {
+		return st, err
+	}
+	for _, r := range txtRecs {
+		val := cleanTXTContent(r.Content)
+		if isSPFRecord(val) {
+			st.SPFRecords = append(st.SPFRecords, val)
+		}
+	}
+
+	dmarcRecs, err := cfRecordsByTypeAndName(ctx, token, zoneID, "TXT", "_dmarc."+d)
+	if err != nil {
+		return st, err
+	}
+	for _, r := range dmarcRecs {
+		val := cleanTXTContent(r.Content)
+		if isDMARCRecord(val) {
+			st.DMARCRecords = append(st.DMARCRecords, val)
+		}
+	}
+
+	return st, nil
+}
+
+func cfRecordsByTypeAndName(ctx context.Context, token, zoneID, recType, name string) ([]cfDNSRecord, error) {
+	u := fmt.Sprintf("%s/zones/%s/dns_records?type=%s&name=%s&per_page=100",
+		cfAPIBase, url.PathEscape(zoneID), url.QueryEscape(recType), url.QueryEscape(name))
+	var res cfDNSResponse
+	if err := cfGet(ctx, token, u, &res); err != nil {
+		return nil, err
+	}
+	if !res.Success {
+		return nil, cfErr(res.Errors)
+	}
+	want := normalizeDomain(name)
+	var out []cfDNSRecord
+	for _, r := range res.Result {
+		if normalizeDomain(r.Name) == want {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func cleanTXTContent(s string) string {
+	s = strings.TrimSpace(s)
+	// Cloudflare sometimes returns TXT content wrapped in outer double quotes
+	// or split quoted chunks ("v=spf1 ..." " include:...").
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.ReplaceAll(s[1:len(s)-1], `" "`, "")
+	}
+	return strings.TrimSpace(s)
+}
+
+func isSPFRecord(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return low == "v=spf1" || strings.HasPrefix(low, "v=spf1 ")
+}
+
+func isDMARCRecord(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(low, "v=dmarc1;") || strings.HasPrefix(low, "v=dmarc1 ") || low == "v=dmarc1"
+}
+
+// ListCloudflareZoneRecords lists all DNS records in zoneID (paginated).
+// Read-only: dns:read — one pass gives discovery A, AAAA, CNAME, MX, and TXT.
+func ListCloudflareZoneRecords(ctx context.Context, token, zoneID, zoneName string) ([]CFRecordInfo, error) {
+	var all []CFRecordInfo
+	for page := 1; page <= cfMaxZonePages; page++ {
+		var res cfDNSResponse
+		u := fmt.Sprintf("%s/zones/%s/dns_records?per_page=100&page=%d", cfAPIBase, url.PathEscape(zoneID), page)
+		if err := cfGet(ctx, token, u, &res); err != nil {
+			return nil, err
+		}
+		if !res.Success {
+			return nil, cfErr(res.Errors)
+		}
+		for _, r := range res.Result {
+			all = append(all, CFRecordInfo{
+				Zone:    zoneName,
+				Type:    strings.ToUpper(r.Type),
+				Name:    strings.TrimSuffix(r.Name, "."),
+				Content: strings.TrimSuffix(r.Content, "."),
+				Proxied: r.Proxied,
+			})
+		}
+		if res.ResultInfo.TotalPages == 0 || page >= res.ResultInfo.TotalPages || len(res.Result) == 0 {
+			break
+		}
+	}
+	return all, nil
 }
 
 // ListCloudflareCNAMEs lists all CNAME records in zoneID (paginated). Read-only:
@@ -262,6 +437,7 @@ func ListCloudflareCNAMEs(ctx context.Context, token, zoneID, zoneName string) (
 		for _, r := range res.Result {
 			all = append(all, CFRecordInfo{
 				Zone:    zoneName,
+				Type:    "CNAME",
 				Name:    strings.TrimSuffix(r.Name, "."),
 				Content: strings.TrimSuffix(r.Content, "."),
 				Proxied: r.Proxied,

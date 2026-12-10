@@ -24,6 +24,7 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	cfSet := map[string]bool{}
 	hasGoogle := false
 	hasTLS := false
+	hasDNS := false
 	names := make([]string, 0, len(metas))
 
 	for _, m := range metas {
@@ -42,6 +43,9 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 			}
 			if p == "tls" {
 				hasTLS = true
+			}
+			if p == "dns" {
+				hasDNS = true
 			}
 		}
 	}
@@ -88,6 +92,12 @@ func printPermissions(w io.Writer, cfg *config.File, envFilter, contractFilter [
 	if hasTLS {
 		fmt.Fprintln(w, "TLS:")
 		fmt.Fprintln(w, "  No credentials required (unauthenticated read-only TLS:443 probe).")
+		fmt.Fprintln(w)
+	}
+
+	if hasDNS {
+		fmt.Fprintln(w, "Public DNS:")
+		fmt.Fprintln(w, "  No credentials required (unauthenticated read-only NS lookup).")
 		fmt.Fprintln(w)
 	}
 

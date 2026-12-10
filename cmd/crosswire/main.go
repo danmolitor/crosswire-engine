@@ -129,6 +129,8 @@ func runVerifyCLI(args []string) {
 	cfRecord := fs.String("cf-record", "", "Cloudflare CNAME name (or config)")
 	cognitoPool := fs.String("cognito-pool", "", "Cognito user pool id (or config)")
 	tlsHost := fs.String("tls-host", "", "HTTPS hostname for TLS_LIVE_PRESENTATION (or config)")
+	dnsZone := fs.String("dns-zone", "", "DNS zone for DNS_DELEGATION_HEALTH (or config)")
+	emailDomain := fs.String("email-domain", "", "Domain for EMAIL_AUTH_DNS (or config)")
 
 	// Call-time asserted-value / counterpart flags — never stored in config.
 	targetGroup := fs.String("target-group", "", "ALB_ROUTES_TO_TG: intended target group (call-time flag)")
@@ -167,6 +169,8 @@ func runVerifyCLI(args []string) {
 		CFRecord:        *cfRecord,
 		CognitoPool:     *cognitoPool,
 		TLSHost:         *tlsHost,
+		DNSZone:         *dnsZone,
+		EmailDomain:     *emailDomain,
 		TargetGroup:     *targetGroup,
 		InstanceProfile: *instProfile,
 		ExpectPorts:     *expectPorts,

@@ -160,14 +160,22 @@ func buildDiscoverJSON(disc discover.Result, verified bool, rep engine.Report, w
 }
 
 func printDiscoverOutput(w io.Writer, disc discover.Result, verified bool, rep engine.Report, written string) {
+	providers := disc.ProvidersScanned
+	if verified && len(rep.Providers) > 0 {
+		providers = make([]string, 0, len(rep.Providers))
+		for _, p := range rep.Providers {
+			providers = append(providers, p.Provider)
+		}
+	}
 	fmt.Fprintf(w, "Crosswire — %d discovered contract(s) across %d provider(s) (%s)\n\n",
-		len(disc.Bindings), len(disc.ProvidersScanned), strings.Join(disc.ProvidersScanned, ", "))
+		len(disc.Bindings), len(providers), strings.Join(providers, ", "))
 
 	if len(disc.Bindings) == 0 {
 		fmt.Fprintln(w, "No verifiable relationships discovered with the current credentials/regions.")
 	} else if !verified {
 		for _, b := range disc.Bindings {
-			fmt.Fprintf(w, "  • %-26s [%-9s] %s\n", b.Contract, b.Provenance, b.Subject)
+			provTag := fmt.Sprintf("[%s]", b.Provenance)
+			fmt.Fprintf(w, "  • %-26s %-11s %s\n", b.Contract, provTag, b.Subject)
 			fmt.Fprintf(w, "    %s\n", b.Basis)
 		}
 	} else {
@@ -215,7 +223,8 @@ func printDiscoverOutput(w io.Writer, disc discover.Result, verified bool, rep e
 			for _, i := range passed {
 				b := disc.Bindings[i]
 				r := rep.Results[i]
-				fmt.Fprintf(w, "  ✓ %-26s [%-9s] %s\n", r.Contract, b.Provenance, b.Subject)
+				provTag := fmt.Sprintf("[%s]", b.Provenance)
+				fmt.Fprintf(w, "  ✓ %-26s %-11s %s\n", r.Contract, provTag, b.Subject)
 			}
 			fmt.Fprintln(w)
 		}

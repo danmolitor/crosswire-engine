@@ -54,7 +54,7 @@ type Snapshot struct {
 	EC2Count        int
 	SGCount         int
 	CFZones         []engine.CFZoneInfo
-	CFCNAMEs        []engine.CFRecordInfo
+	CFRecords       []engine.CFRecordInfo
 	Workflows       []engine.WorkflowOIDCState
 	ScanNotes       []CoverageGap
 }
@@ -125,9 +125,23 @@ func Derive(snap Snapshot) Result {
 	}
 	if snap.CFConfigured {
 		res.ProvidersScanned = append(res.ProvidersScanned, "cloudflare")
+		res.ProvidersScanned = append(res.ProvidersScanned, "dns")
 	}
-	if len(snap.Workflows) > 0 || snap.Git.Repo != "" {
+	hasAWSWorkflow := false
+	for _, wf := range snap.Workflows {
+		if len(wf.JobsUsingAWS) > 0 {
+			hasAWSWorkflow = true
+			break
+		}
+	}
+	if hasAWSWorkflow {
 		res.ProvidersScanned = append(res.ProvidersScanned, "git")
+	}
+	for _, p := range snap.CognitoPools {
+		if p.GoogleIdPConfigured {
+			res.ProvidersScanned = append(res.ProvidersScanned, "google")
+			break
+		}
 	}
 	res.ProvidersScanned = append(res.ProvidersScanned, "tls")
 
@@ -180,6 +194,32 @@ func Derive(snap Snapshot) Result {
 		}
 	}
 
+	// Index public Cloudflare address records (A / AAAA / CNAME) so we only
+	// infer TLS_LIVE_PRESENTATION for domains that actually resolve in Cloudflare,
+	// rather than probing unrouted certs (which yields noisy NXDOMAIN UNKNOWNs).
+	cfAddressHosts := map[string]bool{}
+	cfEmailSignalByZone := map[string]bool{}
+	for _, rec := range snap.CFRecords {
+		rn := strings.ToLower(strings.TrimSuffix(rec.Name, "."))
+		zn := strings.ToLower(strings.TrimSuffix(rec.Zone, "."))
+		switch rec.Type {
+		case "A", "AAAA", "CNAME":
+			cfAddressHosts[rn] = true
+		case "MX":
+			if rn == zn {
+				cfEmailSignalByZone[zn] = true
+			}
+		case "TXT":
+			low := strings.ToLower(strings.Trim(strings.TrimSpace(rec.Content), `"`))
+			if rn == zn && (low == "v=spf1" || strings.HasPrefix(low, "v=spf1 ")) {
+				cfEmailSignalByZone[zn] = true
+			}
+			if rn == "_dmarc."+zn && strings.HasPrefix(low, "v=dmarc1") {
+				cfEmailSignalByZone[zn] = true
+			}
+		}
+	}
+
 	tlsHostSeen := map[string]bool{}
 	addTLSHost := func(host, basis string) {
 		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
@@ -206,7 +246,8 @@ func Derive(snap Snapshot) Result {
 
 	// 1. ACM certs -> ACM_DNS_VALIDATION (confirmed if zone in Cloudflare) +
 	//    ACM_SNI_ATTACHMENT (inferred from observed ALB listener attachment) +
-	//    TLS_LIVE_PRESENTATION (inferred for non-wildcard hostnames).
+	//    TLS_LIVE_PRESENTATION (inferred ONLY when public DNS record exists, or
+	//    Cloudflare wasn't scanned for this zone).
 	for _, cert := range snap.Certs {
 		zone := zoneMatch(cert.Domain)
 		servingALBs := albsServingCert[cert.Region+"|"+cert.ARN]
@@ -275,14 +316,79 @@ func Derive(snap Snapshot) Result {
 			})
 		}
 
-		addTLSHost(cert.Domain, fmt.Sprintf("discovered non-wildcard ACM certificate domain (%s) — inferred public HTTPS target", cert.Region))
+		normDom := strings.ToLower(strings.TrimSuffix(cert.Domain, "."))
+		if !strings.HasPrefix(normDom, "*.") {
+			if zone != "" && len(snap.CFRecords) > 0 && !cfAddressHosts[normDom] {
+				res.Gaps = append(res.Gaps, CoverageGap{
+					Area:   "TLS_LIVE_PRESENTATION",
+					Item:   cert.Domain,
+					Reason: fmt.Sprintf("ACM cert exists (%s), but no public A/AAAA/CNAME record found in Cloudflare zone %s", cert.Region, zone),
+				})
+			} else {
+				addTLSHost(cert.Domain, fmt.Sprintf("ACM cert domain (%s) with public DNS record — inferred HTTPS target", cert.Region))
+			}
+		}
 	}
 
-	// 2. Cloudflare CNAMEs -> CLOUDFLARE_ALB_ORIGIN (when pointing to *.elb.amazonaws.com)
-	//    + TLS_LIVE_PRESENTATION (inferred public CNAME hostnames).
-	for _, rec := range snap.CFCNAMEs {
+	// 2. Cloudflare zones -> DNS_DELEGATION_HEALTH (confirmed) + EMAIL_AUTH_DNS
+	//    (confirmed when MX/SPF/DMARC signal exists, else explicit coverage gap).
+	for _, z := range snap.CFZones {
+		zn := strings.ToLower(strings.TrimSuffix(z.Name, "."))
+		env.DNSZones = append(env.DNSZones, z.Name)
+		res.Bindings = append(res.Bindings, Binding{
+			Contract:   engine.ContractDNSDelegation,
+			Provenance: ProvenanceConfirmed,
+			Basis:      fmt.Sprintf("Cloudflare zone %s expects public NS delegation to match its assigned nameservers", z.Name),
+			Subject:    z.Name,
+			Run: engine.TargetRun{
+				Env:       envName,
+				Target:    engine.Target{"dns-zone": z.Name},
+				Contracts: []string{engine.ContractDNSDelegation},
+			},
+		})
+
+		if cfEmailSignalByZone[zn] {
+			env.EmailDomains = append(env.EmailDomains, z.Name)
+			res.Bindings = append(res.Bindings, Binding{
+				Contract:   engine.ContractEmailAuthDNS,
+				Provenance: ProvenanceConfirmed,
+				Basis:      fmt.Sprintf("Cloudflare zone %s has MX/SPF/DMARC records configured", z.Name),
+				Subject:    z.Name,
+				Run: engine.TargetRun{
+					Env:       envName,
+					Target:    engine.Target{"email-domain": z.Name},
+					Contracts: []string{engine.ContractEmailAuthDNS},
+					Config: engine.RunConfig{
+						CloudflareZone: z.Name,
+					},
+				},
+			})
+		} else {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "EMAIL_AUTH_DNS",
+				Item:   z.Name,
+				Reason: "no MX, SPF, or DMARC records found (mail not configured or parked)",
+			})
+		}
+	}
+
+	// 3. Cloudflare records -> CLOUDFLARE_ALB_ORIGIN (CNAMEs -> *.elb.amazonaws.com)
+	//    + TLS_LIVE_PRESENTATION (inferred for proxied A/AAAA/CNAME web hostnames).
+	for _, rec := range snap.CFRecords {
+		if rec.Type != "A" && rec.Type != "AAAA" && rec.Type != "CNAME" {
+			continue
+		}
 		// Skip DNS validation / DKIM / underscore helper records.
 		if strings.HasPrefix(rec.Name, "_") || strings.Contains(rec.Name, "._domainkey.") {
+			continue
+		}
+
+		// Proxied (orange-cloud) Cloudflare records always terminate public HTTPS:443.
+		if rec.Proxied {
+			addTLSHost(rec.Name, fmt.Sprintf("Cloudflare proxied %s record in zone %s — inferred public HTTPS endpoint", rec.Type, rec.Zone))
+		}
+
+		if rec.Type != "CNAME" {
 			continue
 		}
 
@@ -452,7 +558,8 @@ func Derive(snap Snapshot) Result {
 
 	// Populate config only if any resources were discovered.
 	if len(env.Domains) > 0 || len(env.ALBs) > 0 || len(env.CFRecords) > 0 ||
-		len(env.CognitoPools) > 0 || len(env.IAMRoles) > 0 || len(env.TLSHosts) > 0 {
+		len(env.CognitoPools) > 0 || len(env.IAMRoles) > 0 || len(env.TLSHosts) > 0 ||
+		len(env.DNSZones) > 0 || len(env.EmailDomains) > 0 {
 		res.Config.Environments[envName] = env
 	}
 

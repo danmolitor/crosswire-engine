@@ -89,6 +89,19 @@ const (
 	// CLOUDFLARE_ALB_ORIGIN modes (missing is shared with ACM_DNS_VALIDATION).
 	FailureWrongOrigin  FailureMode = "wrong-origin"   // CNAME points to a different target than the ALB DNS name
 	FailureALBNotActive FailureMode = "alb-not-active" // ALB provisioning state is not active
+
+	// DNS_DELEGATION_HEALTH modes.
+	FailureNSMismatch    FailureMode = "ns-mismatch"     // public DNS NS records differ from Cloudflare assigned nameservers
+	FailureMissingNS     FailureMode = "missing-ns"      // public DNS returned no NS records for zone
+	FailureZoneNotActive FailureMode = "zone-not-active" // Cloudflare zone status is not active
+
+	// EMAIL_AUTH_DNS modes.
+	FailureDuplicateSPF   FailureMode = "duplicate-spf"   // multiple v=spf1 TXT records (RFC 7208 PermError)
+	FailureDuplicateDMARC FailureMode = "duplicate-dmarc" // multiple v=DMARC1 TXT records (RFC 7489 discard)
+	FailurePermissiveSPF  FailureMode = "permissive-spf"  // SPF uses +all (allows any sender)
+	FailureMissingSPF     FailureMode = "missing-spf"     // domain lacks a v=spf1 record
+	FailureMissingDMARC   FailureMode = "missing-dmarc"   // domain lacks a _dmarc v=DMARC1 record
+	FailureInvalidDMARC   FailureMode = "invalid-dmarc"   // DMARC record lacks a valid p= policy
 )
 
 // AWSState is what the AWS reader observes about an ACM certificate for a

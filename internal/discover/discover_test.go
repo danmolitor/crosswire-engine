@@ -19,6 +19,7 @@ func TestDerive_ProvenanceAndCoverageGaps(t *testing.T) {
 		Certs: []DiscoveredCert{
 			{ARN: "arn:acm:us-east-1:apex", Domain: "anomica.ai", Status: "ISSUED", Region: "us-east-1"},
 			{ARN: "arn:acm:us-east-2:stg", Domain: "staging.anomica.ai", Status: "ISSUED", Region: "us-east-2"},
+			{ARN: "arn:acm:us-east-2:unrouted", Domain: "unused.anomica.ai", Status: "ISSUED", Region: "us-east-2"},
 			{ARN: "arn:acm:us-east-1:ext", Domain: "other-vendor.net", Status: "ISSUED", Region: "us-east-1"},
 		},
 		ALBs: []DiscoveredALB{
@@ -30,10 +31,12 @@ func TestDerive_ProvenanceAndCoverageGaps(t *testing.T) {
 				ListenerCertARNs: []string{"arn:acm:us-east-2:stg"},
 			},
 		},
-		CFCNAMEs: []engine.CFRecordInfo{
-			{Zone: "anomica.ai", Name: "staging.anomica.ai", Content: "crosswire-alb-123456.us-east-2.elb.amazonaws.com", Proxied: true},
-			{Zone: "anomica.ai", Name: "_abc.anomica.ai", Content: "_xyz.acm-validations.aws", Proxied: false},
-			{Zone: "anomica.ai", Name: "legacy.anomica.ai", Content: "old-alb-999999.eu-west-1.elb.amazonaws.com", Proxied: false},
+		CFRecords: []engine.CFRecordInfo{
+			{Zone: "anomica.ai", Type: "A", Name: "anomica.ai", Content: "1.2.3.4", Proxied: true},
+			{Zone: "anomica.ai", Type: "CNAME", Name: "staging.anomica.ai", Content: "crosswire-alb-123456.us-east-2.elb.amazonaws.com", Proxied: true},
+			{Zone: "anomica.ai", Type: "CNAME", Name: "_abc.anomica.ai", Content: "_xyz.acm-validations.aws", Proxied: false},
+			{Zone: "anomica.ai", Type: "CNAME", Name: "legacy.anomica.ai", Content: "old-alb-999999.eu-west-1.elb.amazonaws.com", Proxied: false},
+			{Zone: "anomica.ai", Type: "MX", Name: "anomica.ai", Content: "aspmx.l.google.com"},
 		},
 		CognitoPools: []DiscoveredCognito{
 			{PoolID: "us-east-2_google", Region: "us-east-2", Domain: "app-auth", GoogleIdPConfigured: true},
@@ -85,15 +88,27 @@ func TestDerive_ProvenanceAndCoverageGaps(t *testing.T) {
 	if b, ok := findBinding(engine.ContractAssumesRole, "deploy-role"); !ok || b.Provenance != ProvenanceConfirmed {
 		t.Errorf("expected confirmed GITHUB_OIDC_ASSUMES_ROLE, got (%+v, %v)", b, ok)
 	}
-	// Inferred: TLS_LIVE_PRESENTATION skips underscore validation records.
+	// Inferred: TLS_LIVE_PRESENTATION skips underscore validation records AND
+	// unrouted certs (unused.anomica.ai has no A/AAAA/CNAME in Cloudflare).
 	if _, ok := findBinding(engine.ContractTLSPresentation, "_abc.anomica.ai"); ok {
 		t.Error("must never emit TLS_LIVE_PRESENTATION for underscore validation CNAMEs")
+	}
+	if _, ok := findBinding(engine.ContractTLSPresentation, "unused.anomica.ai"); ok {
+		t.Error("must not infer TLS_LIVE_PRESENTATION for cert with no public DNS record in Cloudflare")
 	}
 	if b, ok := findBinding(engine.ContractTLSPresentation, "anomica.ai"); !ok || b.Provenance != ProvenanceInferred {
 		t.Errorf("expected inferred TLS_LIVE_PRESENTATION for anomica.ai, got (%+v, %v)", b, ok)
 	}
+	// Confirmed: DNS_DELEGATION_HEALTH & EMAIL_AUTH_DNS for anomica.ai.
+	if b, ok := findBinding(engine.ContractDNSDelegation, "anomica.ai"); !ok || b.Provenance != ProvenanceConfirmed {
+		t.Errorf("expected confirmed DNS_DELEGATION_HEALTH for anomica.ai, got (%+v, %v)", b, ok)
+	}
+	if b, ok := findBinding(engine.ContractEmailAuthDNS, "anomica.ai"); !ok || b.Provenance != ProvenanceConfirmed {
+		t.Errorf("expected confirmed EMAIL_AUTH_DNS for anomica.ai, got (%+v, %v)", b, ok)
+	}
 
 	// Coverage gaps must surface:
+	// - unused.anomica.ai (cert with no public DNS record)
 	// - other-vendor.net (not in Cloudflare)
 	// - legacy.anomica.ai (eu-west-1 not scanned)
 	// - us-east-2_nogoogle (no Google IdP)
@@ -103,7 +118,7 @@ func TestDerive_ProvenanceAndCoverageGaps(t *testing.T) {
 	for _, g := range res.Gaps {
 		gapText += g.Area + ":" + g.Item + ":" + g.Reason + "\n"
 	}
-	for _, want := range []string{"other-vendor.net", "eu-west-1", "us-east-2_nogoogle", "secrets.AWS_ROLE", "2 EC2", "3 security group"} {
+	for _, want := range []string{"unused.anomica.ai", "other-vendor.net", "eu-west-1", "us-east-2_nogoogle", "secrets.AWS_ROLE", "2 EC2", "3 security group"} {
 		if !strings.Contains(gapText, want) {
 			t.Errorf("expected coverage gap mentioning %q; got:\n%s", want, gapText)
 		}

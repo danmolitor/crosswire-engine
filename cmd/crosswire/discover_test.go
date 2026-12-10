@@ -75,7 +75,7 @@ func TestPrintDiscoverOutput_ShowsProvenanceAndGaps(t *testing.T) {
 		"1 PASSED  ·  1 FAILED  ·  0 UNKNOWN",
 		"ACM_DNS_VALIDATION (caa-blocked) [confirmed]",
 		"ACM_SNI_ATTACHMENT",
-		"[inferred",
+		"[inferred]",
 		"Coverage gaps (1 item(s)",
 		"2 EC2 instance(s)",
 	} {

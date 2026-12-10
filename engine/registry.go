@@ -38,6 +38,8 @@ func init() {
 		callbackRegisteredContract{},
 		tlsPresentationContract{},
 		cfALBOriginContract{},
+		dnsDelegationContract{},
+		emailAuthDNSContract{},
 	)
 }
 

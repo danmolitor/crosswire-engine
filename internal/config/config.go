@@ -64,6 +64,8 @@ type Environment struct {
 	SSMParams      []SSMTarget      `yaml:"ssm_params,omitempty"`
 	CFRecords      []CFRecordTarget `yaml:"cf_records,omitempty"`
 	TLSHosts       []TLSHostTarget  `yaml:"tls_hosts,omitempty"`
+	DNSZones       []string         `yaml:"dns_zones,omitempty"`
+	EmailDomains   []string         `yaml:"email_domains,omitempty"`
 }
 
 type DomainTarget struct {
@@ -140,6 +142,8 @@ type Overrides struct {
 	CFRecord      string
 	CognitoPool   string
 	TLSHost       string
+	DNSZone       string
+	EmailDomain   string
 
 	// Call-time assertion / expected-counterpart flags (never stored in config).
 	TargetGroup     string
@@ -155,7 +159,7 @@ type Overrides struct {
 func (o Overrides) HasAddressingOverride() bool {
 	return o.Domain != "" || o.ALB != "" || o.EC2 != "" || o.IAMRole != "" ||
 		o.SecurityGroup != "" || o.SSMParam != "" || o.CFRecord != "" || o.CognitoPool != "" ||
-		o.TLSHost != ""
+		o.TLSHost != "" || o.DNSZone != "" || o.EmailDomain != ""
 }
 
 // Load reads a v2 crosswire.yaml file. If required is false and the file does
@@ -498,6 +502,31 @@ func (f *File) BuildRuns(envFilter []string, ov Overrides, explicitContracts boo
 				Target: t,
 			})
 		}
+
+		// DNS zones -> DNS_DELEGATION_HEALTH.
+		for _, z := range env.DNSZones {
+			if z == "" {
+				continue
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: engine.Target{"dns-zone": z},
+			})
+		}
+
+		// Email domains -> EMAIL_AUTH_DNS.
+		for _, ed := range env.EmailDomains {
+			if ed == "" {
+				continue
+			}
+			runs = append(runs, engine.TargetRun{
+				Env:    envName,
+				Target: engine.Target{"email-domain": ed},
+				Config: engine.RunConfig{
+					CloudflareZone: resolveZone(""),
+				},
+			})
+		}
 	}
 
 	return runs, nil
@@ -544,6 +573,8 @@ func directRun(env string, ov Overrides, rc engine.RunConfig) engine.TargetRun {
 	put("cognito-pool", ov.CognitoPool)
 	put("tls-host", ov.TLSHost)
 	put("tls-min-days", ov.TLSMinDays)
+	put("dns-zone", ov.DNSZone)
+	put("email-domain", ov.EmailDomain)
 	put("expect-ports", ov.ExpectPorts)
 	put("expect-value", ov.ExpectValue)
 	put("cf-expect-target", ov.CFExpectTarget)

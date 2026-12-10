@@ -48,6 +48,11 @@ in real engineering incidents rather than speculative checks.
   * A Cloudflare CNAME continues pointing to an old ALB hostname after replacement or points at an inactive load balancer.
   * **Detected by:** `CLOUDFLARE_ALB_ORIGIN` (`missing`, `wrong-origin`, `alb-not-active`; an ALB absent from the scanned account/region yields `UNKNOWN` rather than assuming a dangling origin).
 
+### 7. DNS Delegation & Email Auth Coherence (`DNS_DELEGATION_HEALTH`, `EMAIL_AUTH_DNS`)
+* **Authoritative nameserver delegation & email authentication breakage** — [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem)
+  * Public NS delegation diverging from Cloudflare's assigned nameservers, inactive zones, or broken SPF/DMARC records (duplicate `v=spf1` causing RFC 7208 PermError, missing DMARC, permissive `+all`, invalid `p=` policy).
+  * **Detected by:** `DNS_DELEGATION_HEALTH` (`missing-ns`, `ns-mismatch`, `zone-not-active`) and `EMAIL_AUTH_DNS` (`duplicate-spf`, `duplicate-dmarc`, `permissive-spf`, `missing-spf`, `missing-dmarc`, `invalid-dmarc`).
+
 ---
 
 ## Planned High-Signal Contracts (Phase 3 Queue)
@@ -56,7 +61,7 @@ in real engineering incidents rather than speculative checks.
 |---|---|---|
 | `terravue` scar tissue / EC2 restart IP churn | AWS EC2 public IP ↔ MongoDB Atlas IP allowlist | `EC2_ATLAS_ALLOWLIST` |
 | [Stripe: Webhooks — Connection to remote host denied](https://support.stripe.com/questions/webhooks-how-to-investigate-and-fix-connection-to-remote-host-denied) | Stripe registered webhook destinations ↔ live DNS / TLS / public reachability (before Stripe disables the endpoint) | `STRIPE_WEBHOOK_REACHABILITY` |
-| [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem) | DNS delegation / authoritative nameservers & email auth (SPF/DKIM/DMARC) | `RESEND_DNS_VERIFICATION`, `DNS_DELEGATION_HEALTH` |
+| [Clerk: DNS Provider Outage Postmortem](https://clerk.com/blog/2026-02-10-dns-outage-postmortem) | Provider-expected DKIM selectors (Resend/SES) & DNS redundancy | `RESEND_DNS_VERIFICATION`, `SES_DNS_VERIFICATION` |
 | [Slack: The Case of the Recursive Resolvers](https://slack.engineering/what-happened-during-slacks-dnssec-rollout/) | Registrar DS records ↔ authoritative DNSKEY / DNSSEC chain | `DNSSEC_CHAIN_CONSISTENCY` |
 | `terravue` scar tissue / modern SaaS custom domains | Cloudflare DNS ↔ Vercel / Railway origin | `VERCEL_CLOUDFLARE_DNS`, `RAILWAY_CLOUDFLARE_DNS` |
 | `terravue` scar tissue / VPC ingress mismatches | ALB security group ↔ target EC2 security group on target group port | `ALB_EC2_SG_ACCESS` |

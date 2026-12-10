@@ -67,6 +67,9 @@ func init() {
 	RegisterProvider("tls", func(ctx context.Context, cfg RunConfig) Provider {
 		return newTLSProvider()
 	})
+	RegisterProvider("dns", func(ctx context.Context, cfg RunConfig) Provider {
+		return newDNSProvider()
+	})
 }
 
 // Providers holds the memoized, read-only provider handles for one Verify run.
@@ -184,6 +187,18 @@ func (p *Providers) tls(ctx context.Context) (*TLSProvider, error) {
 		return nil, errors.New("registered tls provider has unexpected type")
 	}
 	return tp, nil
+}
+
+func (p *Providers) dns(ctx context.Context) (*DNSProvider, error) {
+	inst, err := p.Get(ctx, "dns")
+	if err != nil {
+		return nil, err
+	}
+	dp, ok := inst.(*DNSProvider)
+	if !ok {
+		return nil, errors.New("registered dns provider has unexpected type")
+	}
+	return dp, nil
 }
 
 // --- AWS (multi-region, thread-safe, memoized) ---
@@ -732,6 +747,53 @@ func (p *TLSProvider) Health() ProviderRead {
 	return ProviderRead{Provider: "tls", Readable: true, Detail: "live TLS:443 probe (unauthenticated, read-only)"}
 }
 
+// --- Public DNS (live unauthenticated NS resolver) ---
+
+type DNSProvider struct {
+	mu      sync.Mutex
+	ns      map[string]dnsNSMemo
+	readErr error
+}
+
+type dnsNSMemo struct {
+	st  PublicNSState
+	err error
+}
+
+func newDNSProvider() *DNSProvider {
+	return &DNSProvider{ns: map[string]dnsNSMemo{}}
+}
+
+func (p *DNSProvider) Name() string { return "dns" }
+
+func (p *DNSProvider) NS(ctx context.Context, zone string) (PublicNSState, error) {
+	key := normalizeDomain(zone)
+	p.mu.Lock()
+	if m, ok := p.ns[key]; ok {
+		p.mu.Unlock()
+		return m.st, m.err
+	}
+	p.mu.Unlock()
+
+	st, err := LookupPublicNS(ctx, zone)
+	p.mu.Lock()
+	p.ns[key] = dnsNSMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return st, err
+}
+
+func (p *DNSProvider) Health() ProviderRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.readErr != nil {
+		return ProviderRead{Provider: "dns", Readable: false, Detail: p.readErr.Error()}
+	}
+	return ProviderRead{Provider: "dns", Readable: true, Detail: "public DNS resolver (unauthenticated, read-only)"}
+}
+
 // --- Cloudflare ---
 
 type CFProvider struct {
@@ -739,16 +801,22 @@ type CFProvider struct {
 	defaultZone string
 	initErr     error
 
-	mu      sync.Mutex
-	zones   map[string]cfZoneMemo
-	records map[string]cfRecordMemo
-	caas    map[string]cfCAAMemo
-	readErr error
+	mu         sync.Mutex
+	zones      map[string]cfZoneMemo
+	zoneStates map[string]cfZoneStateMemo
+	records    map[string]cfRecordMemo
+	caas       map[string]cfCAAMemo
+	emails     map[string]cfEmailMemo
+	readErr    error
 }
 
 type cfZoneMemo struct {
 	zone string
 	err  error
+}
+type cfZoneStateMemo struct {
+	st  CFZoneState
+	err error
 }
 type cfRecordMemo struct {
 	st  CFState
@@ -759,13 +827,19 @@ type cfCAAMemo struct {
 	recs  []CAARecord
 	err   error
 }
+type cfEmailMemo struct {
+	st  EmailDNSState
+	err error
+}
 
 func newCFProvider(cfg RunConfig) *CFProvider {
 	p := &CFProvider{
 		defaultZone: cfg.CloudflareZone,
 		zones:       map[string]cfZoneMemo{},
+		zoneStates:  map[string]cfZoneStateMemo{},
 		records:     map[string]cfRecordMemo{},
 		caas:        map[string]cfCAAMemo{},
+		emails:      map[string]cfEmailMemo{},
 	}
 	tok := cfg.CloudflareToken
 	if tok == "" {
@@ -860,6 +934,53 @@ func (p *CFProvider) CAA(ctx context.Context, zone, domain string) (string, []CA
 	return label, recs, err
 }
 
+// ZoneState returns Cloudflare's authoritative status and assigned nameservers
+// for zone, memoized.
+func (p *CFProvider) ZoneState(ctx context.Context, zone string) (CFZoneState, error) {
+	if p.initErr != nil {
+		return CFZoneState{}, p.initErr
+	}
+	key := normalizeDomain(zone)
+	p.mu.Lock()
+	if m, ok := p.zoneStates[key]; ok {
+		p.mu.Unlock()
+		return m.st, m.err
+	}
+	p.mu.Unlock()
+
+	st, err := ReadCloudflareZone(ctx, p.token, zone)
+	p.mu.Lock()
+	p.zoneStates[key] = cfZoneStateMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return st, err
+}
+
+// EmailDNS returns MX, SPF, and DMARC records for domain in zone, memoized.
+func (p *CFProvider) EmailDNS(ctx context.Context, zone, domain string) (EmailDNSState, error) {
+	if p.initErr != nil {
+		return EmailDNSState{}, p.initErr
+	}
+	key := zone + "|" + normalizeDomain(domain)
+	p.mu.Lock()
+	if m, ok := p.emails[key]; ok {
+		p.mu.Unlock()
+		return m.st, m.err
+	}
+	p.mu.Unlock()
+
+	st, err := ReadCloudflareEmailDNS(ctx, p.token, zone, domain)
+	p.mu.Lock()
+	p.emails[key] = cfEmailMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+	return st, err
+}
+
 func (p *CFProvider) Health() ProviderRead {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -913,4 +1034,28 @@ func readCAA(ctx context.Context, p *Providers, zone, domain string) (string, []
 		return "", nil, err
 	}
 	return cp.CAA(ctx, zone, domain)
+}
+
+func readCFZoneState(ctx context.Context, p *Providers, zone string) (CFZoneState, error) {
+	cp, err := p.cf(ctx)
+	if err != nil {
+		return CFZoneState{}, err
+	}
+	return cp.ZoneState(ctx, zone)
+}
+
+func readEmailDNS(ctx context.Context, p *Providers, zone, domain string) (EmailDNSState, error) {
+	cp, err := p.cf(ctx)
+	if err != nil {
+		return EmailDNSState{}, err
+	}
+	return cp.EmailDNS(ctx, zone, domain)
+}
+
+func lookupPublicNS(ctx context.Context, p *Providers, zone string) (PublicNSState, error) {
+	dp, err := p.dns(ctx)
+	if err != nil {
+		return PublicNSState{}, err
+	}
+	return dp.NS(ctx, zone)
 }

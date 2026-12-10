@@ -182,13 +182,15 @@ See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource 
 
 ---
 
-## Contracts (11 implemented)
+## Contracts (13 implemented)
 
 | Contract | Kind | Method | Providers | Target keys | Failure modes |
 |---|---|---|---|---|---|
 | `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` · `caa-blocked` *(issuance, renewal & CAA)* |
 | `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
 | `CLOUDFLARE_ALB_ORIGIN` | Relational | API | Cloudflare ↔ AWS ALB | `cf-record` + `alb` | `missing` · `wrong-origin` · `alb-not-active` *(absent ALB yields UNKNOWN)* |
+| `DNS_DELEGATION_HEALTH` | Relational | API | Cloudflare ↔ Public DNS | `dns-zone` | `missing-ns` · `ns-mismatch` · `zone-not-active` |
+| `EMAIL_AUTH_DNS` | Relational | API | Cloudflare DNS (MX/SPF/DMARC) | `email-domain` | `duplicate-spf` · `duplicate-dmarc` · `permissive-spf` · `missing-spf` · `missing-dmarc` · `invalid-dmarc` |
 | `ALB_ROUTES_TO_TG` | Relational | API | AWS (ALB ↔ TG) | `alb` + `target-group`✳ | `no-rule-match` · `wrong-target-group` |
 | `EC2_INSTANCE_PROFILE` | Relational | API | AWS (EC2 ↔ IAM) | `ec2` + `instance-profile`✳ | `none-attached` · `wrong-profile-attached` |
 | `GITHUB_OIDC_ASSUMES_ROLE` | Relational | API | GitHub Workflow ↔ AWS IAM | `iam-role` + `github-repo` (+ `github-branch`, `github-workflow`) | `missing-id-token-permission` · `workflow-role-mismatch` · `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` · `wrong-subject-scope` |

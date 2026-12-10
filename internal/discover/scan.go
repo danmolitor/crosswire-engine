@@ -86,17 +86,17 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 		snap.CFZones = zones
 		mu.Unlock()
 
-		var cnames []engine.CFRecordInfo
+		var allRecs []engine.CFRecordInfo
 		for _, z := range zones {
-			recs, err := engine.ListCloudflareCNAMEs(ctx, cfToken, z.ID, z.Name)
+			recs, err := engine.ListCloudflareZoneRecords(ctx, cfToken, z.ID, z.Name)
 			if err != nil {
-				addNote("cloudflare", z.Name, "could not list CNAMEs: "+err.Error())
+				addNote("cloudflare", z.Name, "could not list DNS records: "+err.Error())
 				continue
 			}
-			cnames = append(cnames, recs...)
+			allRecs = append(allRecs, recs...)
 		}
 		mu.Lock()
-		snap.CFCNAMEs = cnames
+		snap.CFRecords = allRecs
 		mu.Unlock()
 	}()
 

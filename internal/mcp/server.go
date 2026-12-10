@@ -191,6 +191,8 @@ func verifyToolSchema() map[string]any {
 				"cognito_pool":      strProp("Target Cognito user pool id for CALLBACK_REGISTERED."),
 				"tls_host":          strProp("HTTPS hostname for TLS_LIVE_PRESENTATION."),
 				"tls_min_days":      strProp("Optional minimum remaining validity days for TLS_LIVE_PRESENTATION (default: \"14\")."),
+				"dns_zone":          strProp("DNS zone name for DNS_DELEGATION_HEALTH."),
+				"email_domain":      strProp("Domain name for EMAIL_AUTH_DNS."),
 			},
 		},
 	}
@@ -289,6 +291,8 @@ func callVerify(raw json.RawMessage) map[string]any {
 		CognitoPool     string   `json:"cognito_pool"`
 		TLSHost         string   `json:"tls_host"`
 		TLSMinDays      string   `json:"tls_min_days"`
+		DNSZone         string   `json:"dns_zone"`
+		EmailDomain     string   `json:"email_domain"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -319,6 +323,8 @@ func callVerify(raw json.RawMessage) map[string]any {
 		CognitoPool:     args.CognitoPool,
 		TLSHost:         args.TLSHost,
 		TLSMinDays:      args.TLSMinDays,
+		DNSZone:         args.DNSZone,
+		EmailDomain:     args.EmailDomain,
 	}
 
 	// Only auto-load ./crosswire.yaml when config_path is explicit OR no direct

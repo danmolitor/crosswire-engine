@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -197,14 +198,57 @@ type vercelDomainMemo struct {
 	err error
 }
 
+// ResolveVercelToken returns the Vercel token using standard precedence:
+// explicit RunConfig > VERCEL_TOKEN env > local `vercel login` auth.json.
+// Strictly read-only; never logs or persists tokens.
+func ResolveVercelToken(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if tok := os.Getenv("VERCEL_TOKEN"); tok != "" {
+		return tok
+	}
+	return readVercelCLIToken(vercelAuthPaths())
+}
+
+func vercelAuthPaths() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	var paths []string
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		paths = append(paths, filepath.Join(xdg, "com.vercel.cli", "auth.json"))
+	}
+	paths = append(paths,
+		filepath.Join(home, "Library", "Application Support", "com.vercel.cli", "auth.json"),
+		filepath.Join(home, ".local", "share", "com.vercel.cli", "auth.json"),
+		filepath.Join(home, ".config", "vercel", "auth.json"),
+	)
+	return paths
+}
+
+func readVercelCLIToken(paths []string) string {
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(b, &doc); err == nil && strings.TrimSpace(doc.Token) != "" {
+			return strings.TrimSpace(doc.Token)
+		}
+	}
+	return ""
+}
+
 func newVercelProvider(cfg RunConfig) *VercelProvider {
 	p := &VercelProvider{domainCache: map[string]vercelDomainMemo{}}
-	tok := cfg.VercelToken
+	tok := ResolveVercelToken(cfg.VercelToken)
 	if tok == "" {
-		tok = os.Getenv("VERCEL_TOKEN")
-	}
-	if tok == "" {
-		p.initErr = errors.New("VERCEL_TOKEN not set")
+		p.initErr = errors.New("VERCEL_TOKEN not set (and no local vercel CLI auth.json found)")
 		return p
 	}
 	p.token = tok

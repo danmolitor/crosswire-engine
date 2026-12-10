@@ -2,6 +2,8 @@ package engine
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -87,5 +89,16 @@ func TestJudgeVercelDNS_UnknownNeverPass(t *testing.T) {
 	}
 	if cr := judgeVercelDNS("app.example.com", vd, nil, nil, errors.New("cf err")); cr.Status != StatusUnknown {
 		t.Errorf("cf err must be UNKNOWN, got %+v", cr)
+	}
+}
+
+func TestReadVercelCLIToken(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(p, []byte(`{"token":"vc_test_tok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVercelCLIToken([]string{filepath.Join(dir, "missing.json"), p}); got != "vc_test_tok" {
+		t.Errorf("readVercelCLIToken = %q, want vc_test_tok", got)
 	}
 }

@@ -48,21 +48,12 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 	if stripeKey == "" {
 		stripeKey = os.Getenv("STRIPE_API_KEY")
 	}
-	vercelToken := opts.VercelToken
-	if vercelToken == "" {
-		vercelToken = os.Getenv("VERCEL_TOKEN")
-	}
+	vercelToken := engine.ResolveVercelToken(opts.VercelToken)
 	vercelTeam := opts.VercelTeamID
 	if vercelTeam == "" {
 		vercelTeam = os.Getenv("VERCEL_TEAM_ID")
 	}
-	railwayToken := opts.RailwayToken
-	if railwayToken == "" {
-		railwayToken = os.Getenv("RAILWAY_API_TOKEN")
-	}
-	if railwayToken == "" {
-		railwayToken = os.Getenv("RAILWAY_TOKEN")
-	}
+	railwayToken := engine.ResolveRailwayToken(opts.RailwayToken)
 
 	snap := Snapshot{
 		AWSProfile: profile,

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -229,17 +230,51 @@ type RailwayProvider struct {
 	readErr error
 }
 
+// ResolveRailwayToken returns the Railway token using standard precedence:
+// explicit RunConfig > RAILWAY_API_TOKEN > RAILWAY_TOKEN > local `railway login`
+// ~/.railway/config.json. Strictly read-only; never logs or persists tokens.
+func ResolveRailwayToken(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if tok := os.Getenv("RAILWAY_API_TOKEN"); tok != "" {
+		return tok
+	}
+	if tok := os.Getenv("RAILWAY_TOKEN"); tok != "" {
+		return tok
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return readRailwayCLIToken(filepath.Join(home, ".railway", "config.json"))
+}
+
+func readRailwayCLIToken(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Token string `json:"token"`
+		User  struct {
+			Token string `json:"token"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return ""
+	}
+	if t := strings.TrimSpace(doc.User.Token); t != "" {
+		return t
+	}
+	return strings.TrimSpace(doc.Token)
+}
+
 func newRailwayProvider(cfg RunConfig) *RailwayProvider {
 	p := &RailwayProvider{}
-	tok := cfg.RailwayToken
+	tok := ResolveRailwayToken(cfg.RailwayToken)
 	if tok == "" {
-		tok = os.Getenv("RAILWAY_API_TOKEN")
-	}
-	if tok == "" {
-		tok = os.Getenv("RAILWAY_TOKEN")
-	}
-	if tok == "" {
-		p.initErr = errors.New("RAILWAY_API_TOKEN (or RAILWAY_TOKEN) not set")
+		p.initErr = errors.New("RAILWAY_API_TOKEN (or RAILWAY_TOKEN) not set and no ~/.railway/config.json token found")
 		return p
 	}
 	p.token = tok

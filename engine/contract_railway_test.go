@@ -2,6 +2,8 @@ package engine
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -87,5 +89,16 @@ func TestJudgeRailwayDNS_UnknownNeverPass(t *testing.T) {
 	}
 	if cr := judgeRailwayDNS("api.example.com", "example.com", rd, nil, nil, errors.New("cf err")); cr.Status != StatusUnknown {
 		t.Errorf("cf err must be UNKNOWN, got %+v", cr)
+	}
+}
+
+func TestReadRailwayCLIToken(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(p, []byte(`{"user":{"token":"rw_test_tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRailwayCLIToken(p); got != "rw_test_tok" {
+		t.Errorf("readRailwayCLIToken = %q, want rw_test_tok", got)
 	}
 }

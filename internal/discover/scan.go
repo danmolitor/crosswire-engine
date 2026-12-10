@@ -56,9 +56,10 @@ func Scan(ctx context.Context, opts Options) Snapshot {
 	railwayToken := engine.ResolveRailwayToken(opts.RailwayToken)
 
 	snap := Snapshot{
-		AWSProfile: profile,
-		RepoDir:    repoDir,
-		Git:        config.DetectGit(repoDir),
+		AWSProfile:   profile,
+		RepoDir:      repoDir,
+		DomainFilter: append([]string(nil), opts.Domains...),
+		Git:          config.DetectGit(repoDir),
 	}
 
 	var (

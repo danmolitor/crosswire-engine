@@ -29,6 +29,7 @@ One binary gives you everything: `crosswire discover`, `crosswire setup`, `cross
 
 ```bash
 crosswire discover                                       # discovers + verifies + shows coverage gaps
+crosswire discover --domain formepdf.com                 # scope to one project/domain (and linked backends)
 crosswire discover --regions us-east-1,us-east-2         # scan multiple AWS regions
 crosswire discover --no-verify                           # inspect proposed contracts without evaluating
 crosswire discover --write crosswire.yaml                # discover, verify, and save secret-free v2 YAML

@@ -13,6 +13,7 @@ package discover
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -40,6 +41,7 @@ type Options struct {
 	VercelTeamID    string
 	RailwayToken    string
 	RepoDir         string
+	Domains         []string // optional domain filter (matches exact domain or any subdomain)
 }
 
 // Snapshot is the raw read-only inventory collected by Scan and consumed purely
@@ -56,6 +58,7 @@ type Snapshot struct {
 	VercelConfigured  bool
 	RailwayConfigured bool
 	RepoDir           string
+	DomainFilter      []string
 	Git               config.GitInfo
 	Certs             []DiscoveredCert
 	ALBs              []DiscoveredALB
@@ -187,6 +190,17 @@ func Derive(snap Snapshot) Result {
 		env.GitHub.Branch = snap.Git.Branch
 	}
 
+	// Optional --domain scope filter (matches exact domain or subdomains, plus
+	// transitively linked backend deployments such as *.up.railway.app).
+	domainFilters := normalizeDomainFilters(snap.DomainFilter)
+	hasDomainFilter := len(domainFilters) > 0
+	matchesDomain := func(host string) bool {
+		if !hasDomainFilter {
+			return true
+		}
+		return hostMatchesDomainFilters(host, domainFilters)
+	}
+
 	zoneMatch := func(name string) string {
 		n := strings.ToLower(strings.TrimSuffix(name, "."))
 		best := ""
@@ -275,6 +289,9 @@ func Derive(snap Snapshot) Result {
 	//    TLS_LIVE_PRESENTATION (inferred ONLY when public DNS record exists, or
 	//    Cloudflare wasn't scanned for this zone).
 	for _, cert := range snap.Certs {
+		if !matchesDomain(cert.Domain) {
+			continue
+		}
 		zone := zoneMatch(cert.Domain)
 		servingALBs := albsServingCert[cert.Region+"|"+cert.ARN]
 
@@ -367,6 +384,9 @@ func Derive(snap Snapshot) Result {
 	//    (confirmed if backed by an authoritative sending provider like Resend;
 	//    inferred when detected solely from DNS MX/SPF/DMARC records).
 	for _, z := range snap.CFZones {
+		if !matchesDomain(z.Name) {
+			continue
+		}
 		zn := strings.ToLower(strings.TrimSuffix(z.Name, "."))
 		env.DNSZones = append(env.DNSZones, z.Name)
 		res.Bindings = append(res.Bindings, Binding{
@@ -415,6 +435,9 @@ func Derive(snap Snapshot) Result {
 	// 3. Cloudflare records -> CLOUDFLARE_ALB_ORIGIN (CNAMEs -> *.elb.amazonaws.com)
 	//    + TLS_LIVE_PRESENTATION (inferred for proxied A/AAAA/CNAME web hostnames).
 	for _, rec := range snap.CFRecords {
+		if !matchesDomain(rec.Name) {
+			continue
+		}
 		if rec.Type != "A" && rec.Type != "AAAA" && rec.Type != "CNAME" {
 			continue
 		}
@@ -493,6 +516,9 @@ func Derive(snap Snapshot) Result {
 
 	// 3. Cognito user pools with Google IdP -> CALLBACK_REGISTERED (confirmed).
 	for _, pool := range snap.CognitoPools {
+		if hasDomainFilter && !matchesDomain(pool.CustomDomain) {
+			continue
+		}
 		if !pool.GoogleIdPConfigured {
 			res.Gaps = append(res.Gaps, CoverageGap{
 				Area:   "CALLBACK_REGISTERED",
@@ -582,6 +608,9 @@ func Derive(snap Snapshot) Result {
 
 	// 5. Resend sending domains -> RESEND_DNS_VERIFICATION (confirmed).
 	for _, rd := range snap.ResendDomains {
+		if !matchesDomain(rd.Name) {
+			continue
+		}
 		zone := zoneMatch(rd.Name)
 		if zone == "" {
 			res.Gaps = append(res.Gaps, CoverageGap{
@@ -610,6 +639,9 @@ func Derive(snap Snapshot) Result {
 
 	// 6. Stripe webhook endpoints -> STRIPE_WEBHOOK_REACHABILITY (confirmed).
 	for _, wh := range snap.StripeWebhooks {
+		if hasDomainFilter && !matchesDomain(urlHostname(wh.URL)) {
+			continue
+		}
 		env.StripeWebhooks = append(env.StripeWebhooks, wh.ID)
 		res.Bindings = append(res.Bindings, Binding{
 			Contract:   engine.ContractStripeWebhook,
@@ -626,6 +658,9 @@ func Derive(snap Snapshot) Result {
 
 	// 7. Vercel custom domains -> VERCEL_CLOUDFLARE_DNS (confirmed) + TLS (inferred).
 	for _, vd := range snap.VercelDomains {
+		if !matchesDomain(vd.Domain) {
+			continue
+		}
 		zone := zoneMatch(vd.Domain)
 		if zone == "" {
 			res.Gaps = append(res.Gaps, CoverageGap{
@@ -657,6 +692,9 @@ func Derive(snap Snapshot) Result {
 
 	// 8. Railway custom domains -> RAILWAY_CLOUDFLARE_DNS (confirmed) + TLS (inferred).
 	for _, rwd := range snap.RailwayDomains {
+		if !matchesDomain(rwd.Domain) {
+			continue
+		}
 		zone := zoneMatch(rwd.Domain)
 		if zone == "" {
 			res.Gaps = append(res.Gaps, CoverageGap{
@@ -710,6 +748,23 @@ func Derive(snap Snapshot) Result {
 		}
 	}
 
+	// When --domain is set, keep deployments tied to those domain(s) (via bound
+	// domains, API endpoints, or email senders) plus any backend peer deployment
+	// they authoritatively point to (e.g. *.up.railway.app).
+	includedDeploys := map[string]bool{}
+	if hasDomainFilter {
+		for _, d := range deploys {
+			if deploymentMatchesDomain(d, domainFilters) {
+				includedDeploys[d.ID] = true
+				for _, ep := range d.APIEndpoints {
+					if peer, ok := deployByDomain[ep.Host]; ok {
+						includedDeploys[peer.ID] = true
+					}
+				}
+			}
+		}
+	}
+
 	deployCfgSeen := map[string]bool{}
 	addDeployCfg := func(id string) {
 		if id != "" && !deployCfgSeen[id] {
@@ -723,6 +778,9 @@ func Derive(snap Snapshot) Result {
 	hasHTTPProbe := false
 
 	for _, d := range deploys {
+		if hasDomainFilter && !includedDeploys[d.ID] {
+			continue
+		}
 		// API_ENDPOINT_ALIGNMENT + authoritative FRONTEND_API_CORS + linked Stripe pairs.
 		for _, ep := range d.APIEndpoints {
 			peer, hasPeer := deployByDomain[ep.Host]
@@ -874,19 +932,21 @@ func Derive(snap Snapshot) Result {
 	}
 
 	// 9. Explicit coverage notes for resources seen that require call-time intent.
-	if snap.EC2Count > 0 {
-		res.Gaps = append(res.Gaps, CoverageGap{
-			Area:   "EC2_INSTANCE_PROFILE",
-			Item:   fmt.Sprintf("%d EC2 instance(s)", snap.EC2Count),
-			Reason: "intended IAM instance profile cannot be inferred — verify explicitly with --instance-profile",
-		})
-	}
-	if snap.SGCount > 0 {
-		res.Gaps = append(res.Gaps, CoverageGap{
-			Area:   "SECURITY_GROUP_PORTS",
-			Item:   fmt.Sprintf("%d security group(s)", snap.SGCount),
-			Reason: "intended inbound port policy cannot be inferred — verify explicitly with --expect-ports",
-		})
+	if !hasDomainFilter {
+		if snap.EC2Count > 0 {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "EC2_INSTANCE_PROFILE",
+				Item:   fmt.Sprintf("%d EC2 instance(s)", snap.EC2Count),
+				Reason: "intended IAM instance profile cannot be inferred — verify explicitly with --instance-profile",
+			})
+		}
+		if snap.SGCount > 0 {
+			res.Gaps = append(res.Gaps, CoverageGap{
+				Area:   "SECURITY_GROUP_PORTS",
+				Item:   fmt.Sprintf("%d security group(s)", snap.SGCount),
+				Reason: "intended inbound port policy cannot be inferred — verify explicitly with --expect-ports",
+			})
+		}
 	}
 
 	// Populate config only if any resources were discovered.
@@ -935,4 +995,69 @@ func parseELBDNSName(host string) (albName, region string, ok bool) {
 		}
 	}
 	return prefix[:dash], region, true
+}
+
+func normalizeDomainFilters(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range raw {
+		d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r), "."))
+		d = strings.TrimPrefix(d, "https://")
+		d = strings.TrimPrefix(d, "http://")
+		if i := strings.IndexByte(d, '/'); i >= 0 {
+			d = d[:i]
+		}
+		d = strings.TrimPrefix(d, "*.")
+		if d != "" && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func hostMatchesDomainFilters(host string, filters []string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h = strings.TrimPrefix(h, "*.")
+	if h == "" {
+		return false
+	}
+	for _, f := range filters {
+		if h == f || strings.HasSuffix(h, "."+f) {
+			return true
+		}
+	}
+	return false
+}
+
+func deploymentMatchesDomain(d engine.DeploymentConfig, filters []string) bool {
+	for _, dom := range d.Domains {
+		if hostMatchesDomainFilters(dom, filters) {
+			return true
+		}
+	}
+	for _, dom := range d.ServiceDomains {
+		if hostMatchesDomainFilters(dom, filters) {
+			return true
+		}
+	}
+	for _, ep := range d.APIEndpoints {
+		if hostMatchesDomainFilters(ep.Host, filters) {
+			return true
+		}
+	}
+	for _, s := range d.EmailSenders {
+		if hostMatchesDomainFilters(s.Domain, filters) {
+			return true
+		}
+	}
+	return false
+}
+
+func urlHostname(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }

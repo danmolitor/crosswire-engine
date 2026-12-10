@@ -45,6 +45,7 @@ func runDiscoverCLI(args []string) {
 	fs := flag.NewFlagSet("discover", flag.ExitOnError)
 	regionsFlag := fs.String("regions", "", "comma-separated AWS regions to scan (default: AWS_REGION / ~/.aws / us-east-1)")
 	profileFlag := fs.String("profile", "", "AWS profile to scan (default: AWS_PROFILE / default chain)")
+	domainFlag := fs.String("domain", "", "comma-separated domain(s) to scope discovery (matches exact domain, subdomains, and linked backend deployments)")
 	noVerify := fs.Bool("no-verify", false, "discover candidate relationships without evaluating their contracts")
 	writePath := fs.String("write", "", "persist discovered bindings to a secret-free v2 YAML file (confirms before overwriting)")
 	force := fs.Bool("force", false, "overwrite existing --write file without prompting")
@@ -61,6 +62,7 @@ func runDiscoverCLI(args []string) {
 	snap := discover.Scan(ctx, discover.Options{
 		AWSProfile: *profileFlag,
 		AWSRegions: splitList(*regionsFlag),
+		Domains:    splitList(*domainFlag),
 		RepoDir:    ".",
 	})
 	disc := discover.Derive(snap)

@@ -326,7 +326,7 @@ func exitCode(s engine.Status) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: crosswire discover [--regions us-east-1,us-east-2] [--no-verify] [--write crosswire.yaml] [--json]")
+	fmt.Fprintln(os.Stderr, "usage: crosswire discover [--domain example.com] [--regions us-east-1,us-east-2] [--no-verify] [--write crosswire.yaml] [--json]")
 	fmt.Fprintln(os.Stderr, "       crosswire verify [--config crosswire.yaml] [--env <envs>] [--contract <name>] [--json] [flags]")
 	fmt.Fprintln(os.Stderr, "       crosswire setup [--config crosswire.yaml]             # interactive picker -> crosswire.yaml")
 	fmt.Fprintln(os.Stderr, "       crosswire permissions [--config crosswire.yaml]       # print minimum read-only IAM policy & scopes")

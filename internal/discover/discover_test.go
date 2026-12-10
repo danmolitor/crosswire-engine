@@ -282,3 +282,81 @@ func TestDeriveDeploymentLevel3Contracts(t *testing.T) {
 		t.Errorf("expected EMAIL_SENDER_ALIGNMENT binding, got %+v", res.Bindings)
 	}
 }
+
+func TestDeriveDomainFilter(t *testing.T) {
+	snap := Snapshot{
+		CFConfigured:      true,
+		ResendConfigured:  true,
+		VercelConfigured:  true,
+		RailwayConfigured: true,
+		DomainFilter:      []string{"formepdf.com"},
+		SGCount:           8,
+		CFZones: []engine.CFZoneInfo{
+			{ID: "z1", Name: "formepdf.com"},
+			{ID: "z2", Name: "anomica.ai"},
+		},
+		ResendDomains: []engine.ResendDomainInfo{
+			{ID: "r1", Name: "formepdf.com", Status: "verified"},
+			{ID: "r2", Name: "balancedbiologics.com", Status: "verified"},
+		},
+		VercelDomains: []engine.VercelDomainState{
+			{Domain: "formepdf.com", ProjectName: "forme-landing", Found: true},
+			{Domain: "other.anomica.ai", ProjectName: "anomica", Found: true},
+		},
+		RailwayDomains: []engine.RailwayDomainState{
+			{Domain: "api.formepdf.com", ProjectName: "forme", ServiceName: "api", Found: true},
+			{Domain: "orders.balancedbiologics.com", ProjectName: "bb", ServiceName: "orders", Found: true},
+		},
+		Deployments: []engine.DeploymentConfig{
+			{
+				ID:          "railway:forme/production/web",
+				Environment: "production",
+				EnvClass:    engine.EnvProduction,
+				Domains:     []string{"app.formepdf.com"},
+				APIEndpoints: []engine.APIEndpointRef{
+					{VarName: "VITE_API_URL", URL: "https://forme-api-prod.up.railway.app", Scheme: "https", Host: "forme-api-prod.up.railway.app"},
+				},
+				Found: true,
+			},
+			{
+				ID:             "railway:forme/production/api",
+				Environment:    "production",
+				EnvClass:       engine.EnvProduction,
+				ServiceDomains: []string{"forme-api-prod.up.railway.app"},
+				StripeKeys:     []engine.StripeKeyRef{{VarName: "STRIPE_SECRET_KEY", KeyKind: "secret", Mode: engine.StripeModeLive}},
+				Found:          true,
+			},
+			{
+				ID:           "railway:bb/production/api",
+				Environment:  "production",
+				EnvClass:     engine.EnvProduction,
+				Domains:      []string{"orders.balancedbiologics.com"},
+				EmailSenders: []engine.EmailSenderRef{{VarName: "EMAIL_FROM", Domain: "balancedbiologics.com"}},
+				Found:        true,
+			},
+		},
+	}
+
+	res := Derive(snap)
+	if len(res.Bindings) == 0 {
+		t.Fatal("expected bindings for formepdf.com")
+	}
+
+	var sawLinkedStripe bool
+	for _, b := range res.Bindings {
+		if strings.Contains(b.Subject, "anomica.ai") || strings.Contains(b.Subject, "balancedbiologics.com") {
+			t.Errorf("unexpected unrelated domain leaked through --domain filter: %+v", b)
+		}
+		if b.Contract == engine.ContractStripeEnvAlignment && b.Run.Target["deployment"] == "railway:forme/production/api" {
+			sawLinkedStripe = true
+		}
+	}
+	if !sawLinkedStripe {
+		t.Errorf("expected transitively linked *.up.railway.app peer deployment to be kept under --domain filter")
+	}
+	for _, g := range res.Gaps {
+		if g.Area == "SECURITY_GROUP_PORTS" || strings.Contains(g.Item, "balancedbiologics.com") || strings.Contains(g.Item, "anomica.ai") {
+			t.Errorf("unexpected unrelated coverage gap under --domain filter: %+v", g)
+		}
+	}
+}

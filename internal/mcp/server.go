@@ -1,17 +1,26 @@
 // Package mcp implements the Crosswire Model Context Protocol (MCP) stdio
-// server over engine.Verify / engine.VerifyBatch.
+// server over engine.VerifyBatch and internal/config.
 //
 // Exposed both via `crosswire mcp` (the single-binary entrypoint) and the thin
-// `cmd/crosswire-mcp` wrapper.
+// `cmd/crosswire-mcp` wrapper. Exposes two read-only tools:
+//   - crosswire_list_contracts: discover supported contracts, required inputs,
+//     minimum permissions, coverage boundaries, and configured environments.
+//   - crosswire_verify: evaluate contracts using crosswire.yaml and/or explicit
+//     target/assertion parameters, returning the structured PASS/FAIL/UNKNOWN
+//     Report as JSON.
 package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"crosswire/engine"
+	"crosswire/internal/config"
 )
 
 const protocolVersion = "2024-11-05"
@@ -96,7 +105,12 @@ func dispatch(req rpcRequest, version string) (any, *rpcError, bool) {
 		return map[string]any{}, nil, false
 
 	case "tools/list":
-		return map[string]any{"tools": []any{toolSchema()}}, nil, false
+		return map[string]any{
+			"tools": []any{
+				listContractsToolSchema(),
+				verifyToolSchema(),
+			},
+		}, nil, false
 
 	case "tools/call":
 		return callTool(req.Params), nil, false
@@ -109,25 +123,71 @@ func dispatch(req rpcRequest, version string) (any, *rpcError, bool) {
 	}
 }
 
-func toolSchema() map[string]any {
+func listContractsToolSchema() map[string]any {
 	return map[string]any{
-		"name":        "crosswire_verify",
-		"description": "Independently verify cross-provider infrastructure contracts against live AWS, Cloudflare, and Google state. Returns a structured PASS/FAIL/UNKNOWN report.",
+		"name":        "crosswire_list_contracts",
+		"description": "List all supported Crosswire infrastructure contracts, their kind (relational/behavioral/assertion), required and optional inputs, minimum read-only permissions, out-of-scope boundaries, and any environments configured in crosswire.yaml.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"domain": map[string]any{
+				"config_path": map[string]any{
 					"type":        "string",
-					"description": "The domain to verify, e.g. example.com",
+					"description": "Optional path to a v2 crosswire.yaml file (default: ./crosswire.yaml if present).",
 				},
-				"alb": map[string]any{
+				"kind": map[string]any{
 					"type":        "string",
-					"description": "Optional ALB name. When set with domain, also runs ACM_SNI_ATTACHMENT.",
+					"enum":        []string{"relational", "behavioral", "assertion"},
+					"description": "Optional filter by contract kind.",
 				},
-				"cognito_pool": map[string]any{
+				"provider": map[string]any{
 					"type":        "string",
-					"description": "Optional Cognito user pool id. Runs CALLBACK_REGISTERED (live unauthenticated probe to Google's authorize endpoint).",
+					"description": "Optional filter by provider name (e.g. aws, cloudflare, google).",
 				},
+			},
+		},
+	}
+}
+
+func verifyToolSchema() map[string]any {
+	strProp := func(desc string) map[string]any {
+		return map[string]any{"type": "string", "description": desc}
+	}
+	strArrProp := func(desc string) map[string]any {
+		return map[string]any{
+			"type":        "array",
+			"items":       map[string]any{"type": "string"},
+			"description": desc,
+		}
+	}
+
+	return map[string]any{
+		"name":        "crosswire_verify",
+		"description": "Independently verify cross-provider infrastructure contracts against live provider state (read-only). Auto-loads ./crosswire.yaml if present, supports multi-environment and contract filtering, and accepts explicit target/assertion overrides. Returns a structured PASS/FAIL/UNKNOWN report.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"config_path":       strProp("Optional path to a v2 crosswire.yaml file (default: ./crosswire.yaml if present)."),
+				"environments":      strArrProp("Optional list of environment names from crosswire.yaml to verify (default: all configured)."),
+				"contracts":         strArrProp("Optional list of contract names to run (e.g. [\"acm-dns-validation\", \"acm-sni-attachment\"]); omit to run all applicable."),
+				"aws_profile":       strProp("Optional AWS profile override (takes precedence over env and config)."),
+				"aws_region":        strProp("Optional AWS region override (takes precedence over env and config)."),
+				"cf_zone":           strProp("Optional Cloudflare zone override."),
+				"domain":            strProp("Target domain for ACM_DNS_VALIDATION / ACM_SNI_ATTACHMENT."),
+				"alb":               strProp("Target ALB name for ACM_SNI_ATTACHMENT / ALB_ROUTES_TO_TG."),
+				"target_group":      strProp("Intended target group name for ALB_ROUTES_TO_TG (call-time assertion)."),
+				"ec2":               strProp("Target EC2 instance id or Name tag for EC2_INSTANCE_PROFILE."),
+				"instance_profile":  strProp("Intended IAM instance profile name for EC2_INSTANCE_PROFILE (call-time assertion)."),
+				"iam_role":          strProp("Target IAM role name for GITHUB_OIDC_ASSUMES_ROLE."),
+				"github_repo":       strProp("Target GitHub repository (owner/repo) for GITHUB_OIDC_ASSUMES_ROLE."),
+				"github_branch":     strProp("Optional GitHub branch for GITHUB_OIDC_ASSUMES_ROLE."),
+				"security_group":    strProp("Target security group id or name for SECURITY_GROUP_PORTS."),
+				"expect_ports":      strProp("Comma-separated expected inbound ports for SECURITY_GROUP_PORTS, e.g. \"22,443\"."),
+				"ssm_param":         strProp("Target SSM Parameter Store name for SSM_PARAMETER."),
+				"expect_value":      strProp("Asserted parameter value for SSM_PARAMETER (redacted in output)."),
+				"cf_record":         strProp("Target Cloudflare CNAME record name for DNS_CNAME."),
+				"cf_expect_target":  strProp("Asserted CNAME target for DNS_CNAME."),
+				"cf_expect_proxied": strProp("Optional asserted proxy status for DNS_CNAME (\"true\" or \"false\")."),
+				"cognito_pool":      strProp("Target Cognito user pool id for CALLBACK_REGISTERED."),
 			},
 		},
 	}
@@ -135,39 +195,156 @@ func toolSchema() map[string]any {
 
 func callTool(params json.RawMessage) map[string]any {
 	var p struct {
-		Name      string `json:"name"`
-		Arguments struct {
-			Domain      string `json:"domain"`
-			ALB         string `json:"alb"`
-			CognitoPool string `json:"cognito_pool"`
-		} `json:"arguments"`
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return textResult(true, "invalid params: "+err.Error())
 	}
-	if p.Name != "crosswire_verify" {
+
+	switch p.Name {
+	case "crosswire_list_contracts":
+		return callListContracts(p.Arguments)
+	case "crosswire_verify":
+		return callVerify(p.Arguments)
+	default:
 		return textResult(true, "unknown tool: "+p.Name)
 	}
+}
 
-	target := engine.Target{}
-	for k, v := range map[string]string{
-		"domain":       p.Arguments.Domain,
-		"alb":          p.Arguments.ALB,
-		"cognito-pool": p.Arguments.CognitoPool,
-	} {
-		if v != "" {
-			target[k] = v
+func callListContracts(raw json.RawMessage) map[string]any {
+	var args struct {
+		ConfigPath string `json:"config_path"`
+		Kind       string `json:"kind"`
+		Provider   string `json:"provider"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return textResult(true, "invalid arguments: "+err.Error())
 		}
 	}
-	if len(target) == 0 {
-		return textResult(true, "no target given (provide at least domain or cognito_pool)")
+
+	all := engine.ContractMetas()
+	filtered := make([]engine.ContractMeta, 0, len(all))
+	for _, m := range all {
+		if args.Kind != "" && string(m.Kind) != strings.ToLower(strings.TrimSpace(args.Kind)) {
+			continue
+		}
+		if args.Provider != "" && !slices.Contains(m.Providers, strings.ToLower(strings.TrimSpace(args.Provider))) {
+			continue
+		}
+		filtered = append(filtered, m)
 	}
 
-	rep, err := engine.Verify(target)
+	cfgPath := args.ConfigPath
+	required := cfgPath != ""
+	if cfgPath == "" {
+		cfgPath = config.DefaultPath
+	}
+
+	out := map[string]any{
+		"contracts": filtered,
+	}
+	if cfg, err := config.Load(cfgPath, required); err != nil {
+		if required {
+			return textResult(true, "config error: "+err.Error())
+		}
+		out["config_note"] = err.Error()
+	} else if cfg != nil {
+		out["config_path"] = cfgPath
+		out["environments"] = cfg.EnvironmentNames()
+	}
+
+	b, _ := json.MarshalIndent(out, "", "  ")
+	return textResult(false, string(b))
+}
+
+func callVerify(raw json.RawMessage) map[string]any {
+	var args struct {
+		ConfigPath      string   `json:"config_path"`
+		Environments    []string `json:"environments"`
+		Contracts       []string `json:"contracts"`
+		AWSProfile      string   `json:"aws_profile"`
+		AWSRegion       string   `json:"aws_region"`
+		CFZone          string   `json:"cf_zone"`
+		Domain          string   `json:"domain"`
+		ALB             string   `json:"alb"`
+		TargetGroup     string   `json:"target_group"`
+		EC2             string   `json:"ec2"`
+		InstanceProfile string   `json:"instance_profile"`
+		IAMRole         string   `json:"iam_role"`
+		GitHubRepo      string   `json:"github_repo"`
+		GitHubBranch    string   `json:"github_branch"`
+		SecurityGroup   string   `json:"security_group"`
+		ExpectPorts     string   `json:"expect_ports"`
+		SSMParam        string   `json:"ssm_param"`
+		ExpectValue     string   `json:"expect_value"`
+		CFRecord        string   `json:"cf_record"`
+		CFExpectTarget  string   `json:"cf_expect_target"`
+		CFExpectProxied string   `json:"cf_expect_proxied"`
+		CognitoPool     string   `json:"cognito_pool"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return textResult(true, "invalid arguments: "+err.Error())
+		}
+	}
+
+	ov := config.Overrides{
+		AWSProfile:      args.AWSProfile,
+		AWSRegion:       args.AWSRegion,
+		CloudflareZone:  args.CFZone,
+		Domain:          args.Domain,
+		ALB:             args.ALB,
+		TargetGroup:     args.TargetGroup,
+		EC2:             args.EC2,
+		InstanceProfile: args.InstanceProfile,
+		IAMRole:         args.IAMRole,
+		GitHubRepo:      args.GitHubRepo,
+		GitHubBranch:    args.GitHubBranch,
+		SecurityGroup:   args.SecurityGroup,
+		ExpectPorts:     args.ExpectPorts,
+		SSMParam:        args.SSMParam,
+		ExpectValue:     args.ExpectValue,
+		CFRecord:        args.CFRecord,
+		CFExpectTarget:  args.CFExpectTarget,
+		CFExpectProxied: args.CFExpectProxied,
+		CognitoPool:     args.CognitoPool,
+	}
+
+	// Only auto-load ./crosswire.yaml when config_path is explicit OR no direct
+	// addressing overrides were supplied (so ad-hoc calls with explicit args
+	// aren't blocked by an unrelated local file).
+	var cfg *config.File
+	if args.ConfigPath != "" || !ov.HasAddressingOverride() {
+		path := args.ConfigPath
+		required := path != ""
+		if path == "" {
+			path = config.DefaultPath
+		}
+		var err error
+		cfg, err = config.Load(path, required)
+		if err != nil {
+			return textResult(true, "config: "+err.Error())
+		}
+	}
+
+	runs, err := cfg.BuildRuns(args.Environments, ov, len(args.Contracts) > 0)
+	if err != nil {
+		return textResult(true, err.Error())
+	}
+	if len(runs) == 0 {
+		return textResult(true, "no target given — provide a v2 crosswire.yaml (or config_path) and/or explicit target parameters (call crosswire_list_contracts to see required keys)")
+	}
+
+	rep, err := engine.VerifyBatch(context.Background(), runs, cfg.BaseRunConfig(ov), args.Contracts)
 	if err != nil {
 		return textResult(true, "verify failed: "+err.Error())
 	}
 
+	// A completed verification is a successful tool call regardless of UNKNOWN;
+	// flag isError only on FAIL so an agent-loop immediately reacts to a real
+	// contract break.
 	b, _ := json.MarshalIndent(rep, "", "  ")
 	return textResult(rep.OverallStatus == engine.StatusFail, string(b))
 }

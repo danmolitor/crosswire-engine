@@ -320,6 +320,7 @@ func runSetup(configPath string) error {
 	fmt.Println("\nNext steps:")
 	fmt.Println("  • Run anytime:       crosswire verify")
 	fmt.Println("  • Wire AI agent:     crosswire mcp --print-config")
+	fmt.Println("  • Add to CI:         crosswire ci --print-workflow")
 	fmt.Println("  • Min IAM policy:    crosswire permissions")
 	return nil
 }

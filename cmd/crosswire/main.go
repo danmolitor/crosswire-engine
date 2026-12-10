@@ -83,6 +83,14 @@ func main() {
 		}
 		mcp.ServeStdio(os.Stdin, os.Stdout, version)
 		return
+	case "ci":
+		cf := flag.NewFlagSet("ci", flag.ExitOnError)
+		printWF := cf.Bool("print-workflow", true, "print ready-to-paste GitHub Actions verification step")
+		_ = cf.Parse(os.Args[2:])
+		if *printWF {
+			fmt.Println(githubActionSnippet())
+		}
+		return
 	case "verify":
 		runVerifyCLI(os.Args[2:])
 		return
@@ -276,8 +284,20 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       crosswire setup [--config crosswire.yaml]             # interactive picker -> crosswire.yaml")
 	fmt.Fprintln(os.Stderr, "       crosswire permissions [--config crosswire.yaml]       # print minimum read-only IAM policy & scopes")
 	fmt.Fprintln(os.Stderr, "       crosswire mcp [--print-config]                        # MCP stdio server (or print client config)")
+	fmt.Fprintln(os.Stderr, "       crosswire ci --print-workflow                         # print GitHub Actions verification step")
 	fmt.Fprintln(os.Stderr, "       crosswire --version")
 	fmt.Fprintf(os.Stderr, "contracts: %s\n", strings.Join(engine.ContractNames(), ", "))
+}
+
+func githubActionSnippet() string {
+	return `- name: Verify infrastructure contracts (Crosswire)
+  uses: danmolitor/crosswire-engine@v0.2.0
+  with:
+    config: crosswire.yaml
+    # env: prod
+    # fail-on-unknown: "true"
+  env:
+    CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`
 }
 
 func fatal(format string, a ...any) {

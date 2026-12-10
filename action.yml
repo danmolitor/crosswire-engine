@@ -1,0 +1,151 @@
+name: "Crosswire Verify"
+description: "Integration tests for your infrastructure — independently verify cross-provider contracts (read-only)."
+branding:
+  icon: "check-circle"
+  color: "green"
+
+inputs:
+  version:
+    description: "Crosswire release version tag (e.g. v0.2.0), 'latest', or 'source' to build from this action repo"
+    required: false
+    default: "latest"
+  config:
+    description: "Path to v2 crosswire.yaml targets file"
+    required: false
+    default: "crosswire.yaml"
+  env:
+    description: "Comma-separated environment names from crosswire.yaml (omit for all)"
+    required: false
+    default: ""
+  contracts:
+    description: "Comma-separated contract names to run (omit for all applicable)"
+    required: false
+    default: ""
+  fail-on-unknown:
+    description: "Fail the workflow step when overall status is UNKNOWN (exit code 2)"
+    required: false
+    default: "true"
+  extra-args:
+    description: "Additional flags passed to `crosswire verify` (e.g. --target-group my-tg)"
+    required: false
+    default: ""
+
+outputs:
+  status:
+    description: "Overall verification verdict: PASS, FAIL, or UNKNOWN"
+    value: ${{ steps.verify.outputs.status }}
+  exit-code:
+    description: "Raw crosswire exit code: 0 (PASS), 1 (FAIL), or 2 (UNKNOWN)"
+    value: ${{ steps.verify.outputs.exit_code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install crosswire
+      shell: bash
+      env:
+        CW_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/crosswire-bin"
+        mkdir -p "$BIN_DIR"
+        BIN="${BIN_DIR}/crosswire"
+
+        if [ "$CW_VERSION" = "source" ]; then
+          (cd "${GITHUB_ACTION_PATH}" && go build -o "$BIN" ./cmd/crosswire)
+        else
+          OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64|amd64) ARCH="amd64" ;;
+            arm64|aarch64) ARCH="arm64" ;;
+            *) echo "Unsupported architecture: $ARCH" >&2; exit 2 ;;
+          esac
+
+          ASSET="crosswire-${OS}-${ARCH}"
+          if [ "$CW_VERSION" = "latest" ]; then
+            URL="https://github.com/danmolitor/crosswire-engine/releases/latest/download/${ASSET}"
+          else
+            URL="https://github.com/danmolitor/crosswire-engine/releases/download/${CW_VERSION}/${ASSET}"
+          fi
+          curl -fsSL "$URL" -o "$BIN"
+          chmod +x "$BIN"
+        fi
+
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+        "$BIN" --version
+
+    - name: Run crosswire verify
+      id: verify
+      shell: bash
+      env:
+        CW_CONFIG: ${{ inputs.config }}
+        CW_ENV: ${{ inputs.env }}
+        CW_CONTRACTS: ${{ inputs.contracts }}
+        CW_FAIL_UNKNOWN: ${{ inputs.fail-on-unknown }}
+        CW_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        set -uo pipefail
+        ARGS=(verify --json)
+        if [ -n "$CW_CONFIG" ] && [ -f "$CW_CONFIG" ]; then
+          ARGS+=(--config "$CW_CONFIG")
+        fi
+        if [ -n "$CW_ENV" ]; then
+          ARGS+=(--env "$CW_ENV")
+        fi
+        if [ -n "$CW_CONTRACTS" ]; then
+          ARGS+=(--contract "$CW_CONTRACTS")
+        fi
+        if [ -n "$CW_EXTRA_ARGS" ]; then
+          # shellcheck disable=SC2206
+          EXTRA=($CW_EXTRA_ARGS)
+          ARGS+=("${EXTRA[@]}")
+        fi
+
+        REPORT_FILE="${RUNNER_TEMP}/crosswire-report.json"
+        crosswire "${ARGS[@]}" > "$REPORT_FILE"
+        EXIT_CODE=$?
+
+        STATUS="UNKNOWN"
+        if command -v jq >/dev/null 2>&1 && jq -e '.overall_status' "$REPORT_FILE" >/dev/null 2>&1; then
+          STATUS="$(jq -r '.overall_status' "$REPORT_FILE")"
+        else
+          case "$EXIT_CODE" in
+            0) STATUS="PASS" ;;
+            1) STATUS="FAIL" ;;
+            *) STATUS="UNKNOWN" ;;
+          esac
+        fi
+
+        echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+        echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
+        cat "$REPORT_FILE"
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && command -v jq >/dev/null 2>&1 && jq -e '.results' "$REPORT_FILE" >/dev/null 2>&1; then
+          {
+            echo "### Crosswire Verification — \`${STATUS}\`"
+            echo ""
+            echo "| Env | Contract | Kind | Status | Detail |"
+            echo "|---|---|---|---|---|"
+            jq -r '
+              .results[] |
+              [
+                (.env // "—"),
+                .contract,
+                (.kind // "—"),
+                (if .status == "PASS" then "PASS" elif .status == "FAIL" then "FAIL (" + (.failure_mode // "fail") + ")" else "UNKNOWN" end),
+                ((.observed // .reason // "") | gsub("\n"; " ") | gsub("\\|"; "/"))
+              ] | "| " + join(" | ") + " |"
+            ' "$REPORT_FILE"
+            echo ""
+            echo "**Providers:**"
+            jq -r '.providers[]? | "- `" + .provider + "`: " + (if .readable then "readable" else "UNREADABLE" end) + (if .detail then " (" + .detail + ")" else "" end)' "$REPORT_FILE"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [ "$EXIT_CODE" -eq 2 ] && [ "$CW_FAIL_UNKNOWN" != "true" ]; then
+          echo "::warning::Crosswire returned UNKNOWN (exit 2); continuing because fail-on-unknown=false"
+          exit 0
+        fi
+        exit "$EXIT_CODE"

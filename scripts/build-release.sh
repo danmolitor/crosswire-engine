@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Cross-compile the crosswire CLI for the common platforms.
+# Cross-compile the crosswire single binary for common platforms and emit SHA256SUMS.
 # Usage: scripts/build-release.sh [version]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-dev}"
 OUT="dist"
+rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # Fully static (CGO off), stripped, reproducible-ish. One binary per platform.
@@ -20,7 +21,17 @@ build() {
 build darwin  amd64
 build darwin  arm64
 build linux   amd64
+build linux   arm64
 build windows amd64 .exe
+
+(
+  cd "$OUT"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum crosswire-* > SHA256SUMS
+  else
+    shasum -a 256 crosswire-* > SHA256SUMS
+  fi
+)
 
 echo
 echo "built ${VERSION}:"

@@ -1,277 +1,211 @@
-# Crosswire (engine)
+# Crosswire
 
-Infrastructure verification — MVP.
+**Integration tests for your infrastructure.**
 
-Crosswire goes and *looks* at two independent providers and checks whether they
-actually agree with each other, instead of trusting that each console looks
-fine on its own. This repo is the backend core: a Go module with no UI.
+Every vendor dashboard can look green while your system is broken. Crosswire independently reads live state from two (or more) providers and verifies whether they actually **agree with each other** — from your terminal, your CI pipeline, or your AI coding agent.
 
-Crosswire checks **9 contracts** across AWS, Cloudflare, and Google (see the
-table below). The flagship is **ACM_DNS_VALIDATION**: an AWS ACM certificate
-stuck in `PENDING_VALIDATION` while its validation CNAME sits in Cloudflare
-*proxied* (orange cloud) will never validate — Cloudflare answers the DNS query
-with its own edge IPs, so ACM's crawler never sees the token. Both consoles look
-healthy. Crosswire catches it.
+* **Read-only & local-first:** Single static binary. Never mutates infrastructure. No hosted control plane, no telemetry, secrets redacted by default.
+* **Complements IaC and monitoring:** Terraform checks whether a provider matches your state file. Monitoring watches runtime symptoms. Crosswire checks whether **Provider A and Provider B agree in live reality** — whether configured by Terraform, vendor consoles, CI, or an AI agent.
+* **Epistemically honest:** Every check returns `PASS`, `FAIL` (with a machine-readable failure mode + expected vs. observed evidence), or `UNKNOWN` (unreadable provider or unmet precondition — never coerced to `PASS`).
+
+See [CHARTER.md](CHARTER.md) for the mission, engineering principles, and roadmap.
+
+---
+
+## Quickstart (90 seconds)
+
+### 1. Install the single binary
+
+Download a prebuilt static binary from GitHub Releases (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, `windows-amd64.exe`), or build from source (Go 1.26+):
+
+```bash
+go install github.com/danmolitor/crosswire-engine/cmd/crosswire@latest
+crosswire --version
+```
+
+One binary gives you everything: `crosswire setup`, `crosswire verify`, `crosswire permissions`, `crosswire mcp`, and `crosswire ci`.
+
+### 2. Run interactive setup (read-only)
+
+```bash
+crosswire setup
+```
+
+`crosswire setup`:
+1. Detects your ambient local setup (`~/.aws` account, `CLOUDFLARE_API_TOKEN`, local `.git` repo & branch).
+2. Lets you pick resources across **multiple environments and AWS regions** using the same read-only `Describe`/`List` calls the contracts use (never writes tokens or secrets to disk).
+3. Writes a clean, secret-free `crosswire.yaml` (safe to commit) and offers to run your first live verification immediately.
+
+### 3. Verify anytime
+
+```bash
+crosswire verify                                         # run all configured environments
+crosswire verify --env prod                              # one environment
+crosswire verify --env staging --contract acm-dns-validation
+crosswire verify --json                                  # machine-readable report
+
+# Call-time assertions & counterparts (never stored in crosswire.yaml):
+crosswire verify --env prod --contract alb-routes-to-tg --target-group prod-tg
+crosswire verify --env prod --contract ec2-instance-profile --instance-profile app-profile
+crosswire verify --env prod --contract security-group-ports --expect-ports 22,443
+```
+
+Exit codes compose directly with CI and scripts:
+* `0` — `PASS` (all providers readable, all contracts satisfied)
+* `1` — `FAIL` (a contract broke — real mismatch with structured `failure_mode`)
+* `2` — `UNKNOWN` (unreadable provider, missing flag, or ambiguous lookup — never treated as a pass)
+
+### 4. Print minimal read-only IAM policy & token scopes
+
+```bash
+crosswire permissions                                    # tailored to your crosswire.yaml
+crosswire permissions --contract acm-dns-validation,callback-registered
+```
+
+Outputs a copy-pasteable minimal read-only AWS IAM Policy JSON and Cloudflare token scopes (`zone:read`, `dns:read`).
+
+---
+
+## Wire into your AI coding agent (MCP)
+
+Stop trusting an agent when it says *"✅ AWS and Cloudflare are configured!"*
+
+Print a ready-to-paste MCP config for Claude Code, Cursor, or any MCP host:
+
+```bash
+crosswire mcp --print-config
+```
+
+```json
+{
+  "mcpServers": {
+    "crosswire": {
+      "command": "crosswire",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+`crosswire mcp` exposes two read-only tools over stdio:
+* **`crosswire_list_contracts`** — lists every registered contract, its kind (`relational` / `behavioral` / `assertion`), required & optional inputs, minimum permissions, out-of-scope boundaries, and configured environments in `crosswire.yaml`.
+* **`crosswire_verify`** — runs the exact same `engine.VerifyBatch` as the CLI using `crosswire.yaml` and/or explicit per-call parameters, returning the full structured `Report` JSON (`isError: true` only on `FAIL`).
+
+Tip — add one rule to your `CLAUDE.md` or agent instructions:
+> *"After any DNS, TLS, IAM, ALB, or OAuth change, run `crosswire_verify`. Do not report success if any contract fails or is unknown."*
+
+---
+
+## Run in GitHub Actions (post-deploy verification)
+
+Commit your secret-free `crosswire.yaml`, then add a step after your deploy job (`crosswire ci --print-workflow`):
+
+```yaml
+- name: Verify infrastructure contracts (Crosswire)
+  uses: danmolitor/crosswire-engine@v0.2.0
+  with:
+    config: crosswire.yaml
+    env: prod
+    fail-on-unknown: "true"
+  env:
+    CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+```
+
+The action downloads the static binary, verifies your stack, exports `status` (`PASS` / `FAIL` / `UNKNOWN`) and `exit-code` (`0` / `1` / `2`), and posts a Markdown verdict table to `$GITHUB_STEP_SUMMARY`.
+
+---
+
+## Targets file (`crosswire.yaml`, schema v2)
+
+`crosswire.yaml` holds **addressing only** across environments and regions — no secrets and no caller-asserted expected values. Precedence is always **`CLI flags > shell env vars > environment block > defaults`**.
+
+```yaml
+version: 2
+
+defaults:
+  aws:
+    profile: default
+    region: us-east-1
+  cloudflare:
+    zone: example.com
+  github:
+    repo: your-org/your-repo
+
+environments:
+  prod:
+    aws:
+      region: us-east-1
+    github:
+      branch: main
+    domains:
+      - name: example.com
+        alb: prod-alb
+    albs:
+      - name: prod-alb
+    cognito_pools:
+      - pool_id: us-east-1_xxxxx
+
+  staging:
+    aws:
+      region: us-east-2
+    github:
+      branch: staging
+    domains:
+      - name: staging.example.com
+        alb: staging-alb
+    albs:
+      - name: staging-alb
+```
+
+See [crosswire.example.yaml](crosswire.example.yaml) for all supported resource sections.
+
+---
+
+## Contracts (9 live-proven)
+
+| Contract | Kind | Method | Providers | Target keys | Failure modes |
+|---|---|---|---|---|---|
+| `ACM_DNS_VALIDATION` | Relational | API | AWS ↔ Cloudflare | `domain` | `missing` · `proxied` · `mismatch` *(checks both issuance & auto-renewal)* |
+| `ACM_SNI_ATTACHMENT` | Relational | API | AWS (ACM ↔ ALB) | `domain` + `alb` | `listener-missing` · `not-attached` · `wrong-cert-serving` |
+| `ALB_ROUTES_TO_TG` | Relational | API | AWS (ALB ↔ TG) | `alb` + `target-group`✳ | `no-rule-match` · `wrong-target-group` |
+| `EC2_INSTANCE_PROFILE` | Relational | API | AWS (EC2 ↔ IAM) | `ec2` + `instance-profile`✳ | `none-attached` · `wrong-profile-attached` |
+| `GITHUB_OIDC_ASSUMES_ROLE` | Relational | API | GitHub ↔ AWS IAM | `iam-role` + `github-repo` (+ `github-branch`) | `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` |
+| `CALLBACK_REGISTERED` | Relational | Probe | AWS Cognito ↔ Google | `cognito-pool` | `not-registered` *(live unauthenticated Google authorize probe)* |
+| `DNS_CNAME` | Assertion | API | Cloudflare | `cf-record` + `cf-expect-target`✳ (+ `cf-expect-proxied`✳) | `missing` · `wrong-target` · `proxy-mismatch` |
+| `SECURITY_GROUP_PORTS` | Assertion | API | AWS | `security-group` + `expect-ports`✳ | `unexpected-port` · `missing-port` |
+| `SSM_PARAMETER` | Assertion | API | AWS | `ssm-param` + `expect-value`✳ | `missing-parameter` · `value-mismatch` *(values always redacted)* |
+
+✳ = call-time flag, intentionally absent from `crosswire.yaml`.
+
+See [crosswire-contract-spec.md](crosswire-contract-spec.md) for the scar-tissue rationale and planned contracts.
+
+---
 
 ## Architecture
 
-One function does the real work:
+One verification core (`engine.VerifyBatch` / `engine.VerifyWithConfig` / `engine.Verify`) powers every interface:
 
-```go
-engine.Verify(target engine.Target) (engine.Report, error)
+```text
+engine/                 Core verification engine (read-only, concurrent, multi-region)
+  config.go             RunConfig — explicit per-run scope & execution options (zero os.Setenv)
+  providers.go          Extensible provider registry + thread-safe multi-region AWS/CF/Google memoization
+  registry.go           Contract interface, ContractMeta, registry
+  verify.go             Verify / VerifyOnly / VerifyWithConfig / VerifyBatch
+  contract_*.go         Pure comparison + UNKNOWN-gating judges + ContractMeta per contract
+  acm.go, alb.go, ...   Read-only provider readers (paginated, ambiguity-safe)
+internal/
+  config/               v2 multi-environment crosswire.yaml loader & local .git detector
+  mcp/                  MCP stdio server (crosswire_list_contracts + crosswire_verify)
+cmd/
+  crosswire/            Single binary CLI: verify, setup, permissions, mcp, ci
+  crosswire-mcp/        Thin compatibility wrapper over internal/mcp
+  demo/                 Isolated "agent lies, Crosswire catches it" demo harness (only writer; separate token)
+action.yml              Composite GitHub Action with $GITHUB_STEP_SUMMARY output
 ```
 
-Everything else is a thin shell over it — the CLI, the MCP tool, and any future
-CI action or dashboard all call `Verify` and nothing else. The logic is never
-duplicated.
-
-```
-engine/
-  verify.go                    Verify(Target) — the single entrypoint: select applicable contracts,
-                               read each needed provider once, evaluate, fold status
-  registry.go                  Contract interface + the registered contract set
-  target.go                    Target — what a run is pointed at (domain, alb, …)
-  providers.go                 shared, memoized, read-only provider handles (AWS, Cloudflare)
-  acm.go                       ReadACM()   AWS reader (read-only: acm:DescribeCertificate, acm:ListCertificates)
-  alb.go                       ReadALB()   AWS reader (read-only: elasticloadbalancing:Describe*)
-  cloudflare.go                ReadCloudflare() Cloudflare reader (read-only: zone:read, dns:read)
-  contract.go                  ACMDNSValidationContract(aws, cf) — pure comparison
-  contract_dnsvalidation.go    ACM_DNS_VALIDATION contract (AWS ↔ Cloudflare)
-  contract_sniattachment.go    ACM_SNI_ATTACHMENT contract (ACM ↔ ALB, AWS-only)
-  types.go                     Status, FailureMode, AWSState, CFState, ALBState, Result, ContractResult, ProviderRead, Report
-cmd/crosswire/       CLI:  crosswire verify --domain example.com [--alb my-alb]
-cmd/crosswire-mcp/   MCP stdio server, one tool: crosswire_verify (params: domain, optional alb)
-cmd/demo/            demo harness (the only writer; separate write-scoped token)
-```
-
-## Contracts
-
-| Name | Providers | Target keys | Verifies | Failure modes |
-|------|-----------|-------------|----------|---------------|
-| `ACM_DNS_VALIDATION` | AWS → Cloudflare | `domain` | validation CNAME exists in Cloudflare, unproxied, correct value | `missing` · `proxied` · `mismatch` |
-| `ACM_SNI_ATTACHMENT` | AWS | `domain` + `alb` | the cert's ARN is actually on an ALB's HTTPS listener (issued ≠ serving) | `listener-missing` · `not-attached` · `wrong-cert-serving` |
-| `EC2_INSTANCE_PROFILE` | AWS | `ec2` + `instance-profile` | the instance has the intended IAM instance profile attached | `none-attached` · `wrong-profile-attached` |
-| `ALB_ROUTES_TO_TG` | AWS | `alb` + `target-group` | the ALB actually forwards to the intended target group | `no-rule-match` · `wrong-target-group` |
-| `GITHUB_OIDC_ASSUMES_ROLE` | AWS | `iam-role` + `github-repo` (+ `github-branch`) | the role's trust policy lets this repo/branch assume it via GitHub OIDC | `provider-not-configured` · `trust-policy-missing-repo` · `wrong-branch-scope` |
-| `DNS_CNAME` | Cloudflare | `cf-record` + `cf-expect-target` (+ `cf-expect-proxied`) | a CNAME exists, points to the asserted target, with the asserted proxy status | `missing` · `wrong-target` · `proxy-mismatch` |
-| `SECURITY_GROUP_PORTS` | AWS | `security-group` + `expect-ports` | open inbound ports match the asserted list (catches exposure drift) | `unexpected-port` · `missing-port` |
-| `SSM_PARAMETER` | AWS | `ssm-param` + `expect-value` | a Parameter Store value matches the asserted one (values redacted in output) | `missing-parameter` · `value-mismatch` |
-| `CALLBACK_REGISTERED` | AWS + Google | `cognito-pool` | Cognito's `/oauth2/idpresponse` URL is a registered redirect URI on the pool's Google client — checked by a **live unauthenticated probe** of Google's authorize endpoint (Google has no read API) | `not-registered` |
-
-`DNS_CNAME`, `SECURITY_GROUP_PORTS`, and `SSM_PARAMETER` take their intended
-state as **inline assertions** (per-invocation flags), not a maintained
-desired-state file — the caller asserts a fact they already know, the same way a
-test assertion does.
-
-A run evaluates every registered contract that `AppliesTo` the target — pass the
-keys for the contracts you want. Providers each contract needs are read **once**
-and shared across contracts (e.g. one ACM read serves both ACM contracts).
-
-Nothing in this module writes to any provider. No credential it uses has
-modify permissions.
-
-## Install
-
-**Download a prebuilt binary** for your platform (single static binary, no
-runtime deps):
-
-| Platform | File |
-|---|---|
-| macOS (Apple Silicon) | `crosswire-darwin-arm64` |
-| macOS (Intel) | `crosswire-darwin-amd64` |
-| Linux (x86-64) | `crosswire-linux-amd64` |
-| Windows (x86-64) | `crosswire-windows-amd64.exe` |
-
-Then make it executable and sanity-check it runs:
+## Development
 
 ```bash
-chmod +x crosswire-darwin-arm64
-./crosswire-darwin-arm64 --version      # -> crosswire v0.1.0
+go build ./... && go vet ./... && go test -race -count=1 ./...
+scripts/build-release.sh v0.2.0
 ```
-
-**Or build from source** (Go 1.25+):
-
-```bash
-go build -o crosswire ./cmd/crosswire
-./crosswire --version
-# all four platform binaries at once (output in dist/):
-scripts/build-release.sh v0.1.0
-```
-
-## Run
-
-Provide credentials in the environment (read-only), then point the CLI at a
-targets file:
-
-```bash
-export CLOUDFLARE_API_TOKEN=...        # read-only: zone:read + dns:read (for the DNS contracts)
-# AWS comes from your default ~/.aws chain; profile/region can live in the config below
-```
-
-**Set it up interactively.** `crosswire setup` lists your AWS resources and lets
-you pick — no hand-copying IDs:
-
-```bash
-crosswire setup            # writes/updates ./crosswire.yaml
-```
-
-It walks you through picking, one resource type at a time:
-
-- **AWS** (profile/region from `crosswire.yaml`, or prompts): EC2 instances,
-  load balancers, ACM certificates, security groups → `ec2`, `alb`, `domain`,
-  `security_group`.
-- **Cloudflare**: if `CLOUDFLARE_API_TOKEN` isn't in your environment it prompts
-  for it (and reminds you to export it going forward — the token is **never**
-  written to the config), then lists the zones the token can see → `cloudflare.zone`.
-- **Cognito**: lists user pools, and for the one you pick resolves its hosted
-  domain → `cognito.pool_id` + `cognito.domain_prefix`.
-
-It only *reads* — the same Describe/List calls the contracts already use, no new
-permission (the Cognito pool *listing* uses `ListUserPools` if granted and
-otherwise falls back to prompting for the pool id, so it never becomes a
-requirement). It confirms before writing, makes no relationship guesses (you
-pick each resource yourself, and never a "correct" value — target groups,
-instance profiles, ports etc. stay call-time flags), and preserves the GitHub
-section it doesn't touch.
-
-**Config-driven (recommended).** Or copy `crosswire.example.yaml` to
-`crosswire.yaml` by hand, fill in your addressing once, then run a contract by
-name — no per-invocation flags for domains/IDs/zones:
-
-```bash
-crosswire verify --contract acm-dns-validation   # reads domain/zone from crosswire.yaml
-crosswire verify --contract callback-registered  # reads cognito.pool_id
-crosswire verify                                 # run every contract the config addresses
-# pair contracts: addressing from config, the intended counterpart as a flag:
-crosswire verify --contract alb-routes-to-tg --target-group my-tg       # alb from config
-crosswire verify --contract ec2-instance-profile --instance-profile my-profile  # ec2 from config
-```
-
-`crosswire.yaml` holds **addressing only** — domains, IDs, zones, profiles (see
-[Targets file](#targets-file-crosswireyaml)). It's auto-discovered at
-`./crosswire.yaml` or set with `--config`.
-
-**Flags still work** and override the config (handy for one-offs):
-
-```bash
-crosswire verify --domain example.com
-crosswire verify --contract sni-attachment --domain example.com --alb my-alb
-```
-
-Exit codes compose with CI: `0` PASS, `1` FAIL, `2` UNKNOWN (nothing failed but
-something couldn't be verified — an unreadable provider is never coerced to a
-pass). `1` vs `2` lets a pipeline tell a real break from a blind spot.
-
-### Targets file (`crosswire.yaml`)
-
-```yaml
-aws:
-  profile: default
-  region: us-east-1
-domain: example.com
-cloudflare:
-  zone: example.com
-cognito:
-  pool_id: us-east-1_xxxxx
-github:
-  repo: your-org/your-repo
-  branch: main
-alb: my-alb
-ec2: i-0123456789abcdef0
-iam_role: my-oidc-role
-security_group: sg-0123
-ssm_param: /app/config/key
-cf_record: app.example.com
-```
-
-**Boundary — targets only, never intent.** This file holds *what exists and
-where*. It has no place for **expected values or intended counterparts**:
-`SECURITY_GROUP_PORTS`'s port list, `SSM_PARAMETER`'s value, `DNS_CNAME`'s
-target/proxy, and the "intended counterpart" of a pair contract
-(`ALB_ROUTES_TO_TG`'s target group, `EC2_INSTANCE_PROFILE`'s instance profile)
-are all supplied as flags at call time (`--expect-ports`, `--expect-value`,
-`--cf-expect-target`, `--cf-expect-proxied`, `--target-group`,
-`--instance-profile`) and are structurally absent from the config schema — so
-this file can't drift into a maintained desired-state / config-management
-surface. A contract that needs one you didn't pass returns UNKNOWN, never a
-silent pass:
-
-```bash
-crosswire verify --contract security-group-ports --security-group sg-0123 --expect-ports 22,443
-```
-
-Example failing output:
-
-```
-✗ Verification failed
-
-Domain:  example.com
-Checked: 2026-08-17T14:02:11Z
-
-Contract: ACM_DNS_VALIDATION — FAIL (mismatch)
-Expected: _abc123.example.com → _xyz.acm-validations.aws
-Observed: _abc123.example.com → _xyz.acm-validations.aws-broken
-AWS ACM status: PENDING_VALIDATION
-
-Providers:
-  aws         readable    status=PENDING_VALIDATION arn=arn:aws:acm:...
-  cloudflare  readable    content=_xyz.acm-validations.aws-broken proxied=false
-```
-
-## Verdict model
-
-`engine.Verify` returns a `Report` with a three-valued `overall_status` and a
-per-contract `results` list (not just the worst outcome):
-
-- **PASS** — every contract's providers were readable and every contract agreed.
-- **FAIL** — a contract's providers were readable and it disagreed; the result
-  carries a structured `failure_mode` (`missing` / `proxied` / `mismatch`) plus
-  `expected` / `observed`.
-- **UNKNOWN** — a provider was unreadable, or a precondition wasn't met (no cert,
-  no validation record); the result carries a `reason`. Never coerced to PASS.
-
-Each provider is read once and shared across contracts; every provider's
-read-state is recorded in `providers` so a blind spot is visible, not silent.
-
-## MCP
-
-`crosswire-mcp` is a stdio MCP server exposing one tool, `crosswire_verify`,
-with one parameter, `domain`. It calls the same `engine.Verify` and returns the
-same `Report` as JSON. `isError` is set only on overall FAIL; the JSON's
-`overall_status` carries PASS/FAIL/UNKNOWN. It exists so an agent can call the
-verifier.
-
-## Credentials & scopes
-
-| Provider   | How it's read                          | Permissions needed                          |
-|------------|----------------------------------------|---------------------------------------------|
-| AWS        | default credential chain (`~/.aws`)    | `acm:DescribeCertificate`, `acm:ListCertificates` — read-only |
-| Cloudflare | `CLOUDFLARE_API_TOKEN` env var         | `zone:read`, `dns:read` — read-only         |
-
-## Demo harness (`cmd/demo`)
-
-`cmd/demo` stages the "agent lies, Crosswire catches it" scenario for the demo
-video. It deliberately points the ACM validation CNAME at a wrong value, prints
-a fake agent transcript claiming success, then runs the real `engine.Verify` —
-which catches the lie. (It breaks via a value mismatch rather than proxying,
-because Cloudflare rejects `proxied:true` on any `*.acm-validations.aws`
-target.)
-
-This is the **only** code in the repo that writes to a provider, and it uses a
-**separate, write-scoped** Cloudflare token so the engine's credential paths
-stay read-only:
-
-```bash
-export CLOUDFLARE_API_TOKEN=...        # engine, read-only: zone:read + dns:read
-export CROSSWIRE_DEMO_CF_TOKEN=...     # demo setup ONLY, write: dns:edit on the zone
-export AWS_PROFILE=your-profile
-export AWS_REGION=us-east-1
-
-go run ./cmd/demo --domain test.yourdomain.com    # break + verify (catches it)
-go run ./cmd/demo --domain test.yourdomain.com --reset   # repair the record
-```
-
-Precondition: the ACM validation CNAME must already exist in the zone
-(unproxied, correct value). The break step overwrites its value with a wrong
-one; `--reset` restores the ACM-expected value. The demo never creates, deletes,
-or proxies records. It is not wired through the MCP tool — that's the next step.

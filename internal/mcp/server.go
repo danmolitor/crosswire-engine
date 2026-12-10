@@ -399,11 +399,11 @@ func callVerify(raw json.RawMessage) map[string]any {
 		return textResult(true, "verify failed: "+err.Error())
 	}
 
-	// A completed verification is a successful tool call regardless of UNKNOWN;
-	// flag isError only on FAIL so an agent-loop immediately reacts to a real
-	// contract break.
+	// A completed verification is a successful tool execution regardless of
+	// PASS/FAIL/UNKNOWN; reserve isError=true for failures to execute the
+	// verification itself (bad arguments, unreadable config, unknown contract).
 	b, _ := json.MarshalIndent(rep, "", "  ")
-	return textResult(rep.OverallStatus == engine.StatusFail, string(b))
+	return textResult(false, string(b))
 }
 
 func textResult(isError bool, text string) map[string]any {

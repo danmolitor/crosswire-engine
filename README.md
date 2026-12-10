@@ -101,7 +101,7 @@ crosswire mcp --print-config
 
 `crosswire mcp` exposes two read-only tools over stdio:
 * **`crosswire_list_contracts`** — lists every registered contract, its kind (`relational` / `behavioral` / `assertion`), required & optional inputs, minimum permissions, out-of-scope boundaries, and configured environments in `crosswire.yaml`.
-* **`crosswire_verify`** — runs the exact same `engine.VerifyBatch` as the CLI using `crosswire.yaml` and/or explicit per-call parameters, returning the full structured `Report` JSON (`isError: true` only on `FAIL`).
+* **`crosswire_verify`** — runs the exact same `engine.VerifyBatch` as the CLI using `crosswire.yaml` and/or explicit per-call parameters, returning the full structured `Report` JSON (`isError: true` is reserved for tool execution errors; violated contracts return structured `FAIL` verdicts).
 
 Tip — add one rule to your `CLAUDE.md` or agent instructions:
 > *"After any DNS, TLS, IAM, ALB, or OAuth change, run `crosswire_verify`. Do not report success if any contract fails or is unknown."*

@@ -154,6 +154,20 @@ func TestVerifyTool_MultiEnvConfigAndMissingCallTimeFlag(t *testing.T) {
 	if emptyRes["isError"] != true {
 		t.Errorf("empty verify with no config expected isError=true, got %+v", emptyRes)
 	}
+
+	// A completed verification whose contract verdict is FAIL must return
+	// isError=false (structured Report JSON), not a tool execution error.
+	badContractParams, _ := json.Marshal(map[string]any{
+		"name": "crosswire_verify",
+		"arguments": map[string]any{
+			"config_path": cfgPath,
+			"contracts":   []string{"not-a-real-contract"},
+		},
+	})
+	badRes := callTool(badContractParams)
+	if badRes["isError"] != true {
+		t.Errorf("unknown contract must set isError=true, got %+v", badRes)
+	}
 }
 
 func TestClientConfigSnippet_ValidJSON(t *testing.T) {

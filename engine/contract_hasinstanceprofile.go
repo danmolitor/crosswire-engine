@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 )
 
@@ -20,10 +19,23 @@ func (hasInstanceProfileContract) Providers() []string { return []string{"aws"} 
 func (hasInstanceProfileContract) RequiredKeys() []string {
 	return []string{"ec2", "instance-profile"}
 }
+func (hasInstanceProfileContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractHasInstanceProfile,
+		Kind:              KindRelational,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws"},
+		RequiredKeys:      []string{"ec2", "instance-profile"},
+		OptionalKeys:      []string{"aws-region", "aws-profile"},
+		Summary:           "EC2 instance has the intended IAM instance profile attached",
+		Permissions:       []string{"aws:ec2:DescribeInstances"},
+		OutOfScope:        "Does not evaluate the IAM role's attached permission policies or IMDS reachability on the instance.",
+	}
+}
 
 func (hasInstanceProfileContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	ref, want := t.Get("ec2"), t.Get("instance-profile")
-	inst, instErr := readInstance(ctx, p, ref)
+	inst, instErr := readInstance(ctx, p, t, ref)
 	return judgeInstanceProfile(ref, want, inst, instErr)
 }
 
@@ -81,9 +93,10 @@ func HasInstanceProfileContract(inst EC2State, want string) Result {
 	}
 }
 
-func readInstance(ctx context.Context, p *Providers, ref string) (EC2State, error) {
-	if p.AWS == nil {
-		return EC2State{}, errors.New("AWS provider not initialized")
+func readInstance(ctx context.Context, p *Providers, t Target, ref string) (EC2State, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return EC2State{}, err
 	}
-	return p.AWS.Instance(ctx, ref)
+	return ap.Instance(ctx, awsScopeFromTarget(t), ref)
 }

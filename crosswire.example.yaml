@@ -1,42 +1,59 @@
-# Crosswire targets file — copy to crosswire.yaml and fill in.
+# Crosswire targets file (v2) — copy to crosswire.yaml and fill in, or run `crosswire setup`.
 #
-# This holds ADDRESSING ONLY: "what exists and where" — domains, IDs, zones,
-# profiles, resource names. It deliberately has NO place for asserted/expected
-# values (port lists, parameter values, expected CNAME targets/proxy). Those are
-# supplied at call time as flags (--expect-ports, --expect-value,
-# --cf-expect-target, --cf-expect-proxied) on purpose, so this file can never
-# become a maintained desired-state / config-management surface.
+# ADDRESSING ONLY: "what exists and where" across environments and regions.
+# Zero secrets, safe to commit. Call-time assertions (--expect-ports, --expect-value,
+# --cf-expect-target, --cf-expect-proxied, --target-group, --instance-profile)
+# are supplied at verify time and intentionally omitted here.
 #
-# Every field is optional; a contract runs only when its addressing is present.
-# Run one contract:  crosswire verify --contract acm-dns-validation
-# Run all applicable: crosswire verify
+# Precedence: CLI flags > shell env vars > environment block > defaults.
+# Run all environments:  crosswire verify
+# Run one environment:   crosswire verify --env prod
+# Run one contract:      crosswire verify --env prod --contract acm-dns-validation
+# Show IAM permissions:  crosswire permissions
 
-aws:
-  profile: default          # ~/.aws profile name
-  region: us-east-1         # region the resources live in
+version: 2
 
-domain: example.com         # ACM_DNS_VALIDATION, ACM_SNI_ATTACHMENT
+defaults:
+  aws:
+    profile: default          # ~/.aws profile name
+    region: us-east-1         # default AWS region
+  cloudflare:
+    zone: example.com         # pins the Cloudflare zone (else auto-resolved)
+  github:
+    repo: your-org/your-repo
 
-cloudflare:
-  zone: example.com         # pins the Cloudflare zone (else auto-resolved)
+environments:
+  prod:
+    aws:
+      region: us-east-1
+    github:
+      branch: main
+    domains:
+      - name: example.com
+        alb: prod-alb         # pairs this domain with prod-alb for ACM_SNI_ATTACHMENT
+    albs:
+      - name: prod-alb
+    cognito_pools:
+      - pool_id: us-east-1_xxxxx
+        domain_prefix: ""     # informational; populated by `crosswire setup`
+    ec2:
+      - ref: i-0123456789abcdef0
+    iam_roles:
+      - name: my-oidc-role
+    security_groups:
+      - ref: sg-0123
+    ssm_params:
+      - name: /app/config/key
+    cf_records:
+      - name: app.example.com
 
-cognito:
-  pool_id: us-east-1_xxxxx  # CALLBACK_REGISTERED
-  domain_prefix: ""         # informational; set by `crosswire setup` from the pool
-  # custom_domain: ""       # informational; used instead of domain_prefix if the pool has one
-
-github:
-  repo: your-org/your-repo  # GITHUB_OIDC_ASSUMES_ROLE
-  branch: main
-
-alb: my-alb                 # ACM_SNI_ATTACHMENT, ALB_ROUTES_TO_TG
-ec2: i-0123456789abcdef0    # EC2_INSTANCE_PROFILE
-iam_role: my-oidc-role      # GITHUB_OIDC_ASSUMES_ROLE
-security_group: sg-0123     # SECURITY_GROUP_PORTS  (asserted ports are a flag: --expect-ports)
-ssm_param: /app/config/key  # SSM_PARAMETER         (asserted value is a flag: --expect-value)
-cf_record: app.example.com  # DNS_CNAME             (asserted target/proxy are flags: --cf-expect-*)
-
-# NOT here — the "expected counterpart" of a pair contract asserts what correct
-# looks like, so it's a call-time flag, not stored config:
-#   ALB_ROUTES_TO_TG      -> --target-group my-tg
-#   EC2_INSTANCE_PROFILE  -> --instance-profile my-profile
+  staging:
+    aws:
+      region: us-east-2       # separate region in the same file
+    github:
+      branch: staging
+    domains:
+      - name: staging.example.com
+        alb: staging-alb
+    albs:
+      - name: staging-alb

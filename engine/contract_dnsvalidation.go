@@ -12,19 +12,32 @@ import (
 // pure so it can be unit-tested without hitting a provider.
 type dnsValidationContract struct{}
 
-func (dnsValidationContract) Name() string            { return ContractACMDNSValidation }
-func (dnsValidationContract) Providers() []string     { return []string{"aws", "cloudflare"} }
+func (dnsValidationContract) Name() string        { return ContractACMDNSValidation }
+func (dnsValidationContract) Providers() []string { return []string{"aws", "cloudflare"} }
 func (dnsValidationContract) RequiredKeys() []string { return []string{"domain"} }
+func (dnsValidationContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractACMDNSValidation,
+		Kind:              KindRelational,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws", "cloudflare"},
+		RequiredKeys:      []string{"domain"},
+		OptionalKeys:      []string{"aws-region", "aws-profile", "cf-zone"},
+		Summary:           "ACM DNS validation CNAME exists in Cloudflare, is unproxied, and matches ACM's expected value (issuance and renewal)",
+		Permissions:       []string{"aws:acm:ListCertificates", "aws:acm:DescribeCertificate", "cloudflare:zone:read", "cloudflare:dns:read"},
+		OutOfScope:        "Does not verify public DNS resolver propagation or TLS certificate attachment on load balancers.",
+	}
+}
 
 func (dnsValidationContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	domain := t.Domain()
 
 	// AWS first: Cloudflare's target record comes from ACM's expected value.
-	aws, awsErr := readCert(ctx, p, domain)
+	aws, awsErr := readCert(ctx, p, t, domain)
 
 	cf, cfErr := CFState{}, errors.New("not read: AWS did not yield a target record")
 	if awsErr == nil && aws.Found && aws.ValidationName != "" {
-		if zone, zErr := resolveZone(ctx, p, aws.ValidationName); zErr != nil {
+		if zone, zErr := resolveZone(ctx, p, t, aws.ValidationName); zErr != nil {
 			cfErr = zErr
 		} else {
 			cf, cfErr = readRecord(ctx, p, zone, aws.ValidationName)

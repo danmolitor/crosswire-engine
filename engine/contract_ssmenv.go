@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 )
 
@@ -20,10 +19,23 @@ type ssmEnvContract struct{}
 func (ssmEnvContract) Name() string        { return ContractSSMParameter }
 func (ssmEnvContract) Providers() []string { return []string{"aws"} }
 func (ssmEnvContract) RequiredKeys() []string { return []string{"ssm-param", "expect-value"} }
+func (ssmEnvContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractSSMParameter,
+		Kind:              KindAssertion,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws"},
+		RequiredKeys:      []string{"ssm-param", "expect-value"},
+		OptionalKeys:      []string{"aws-region", "aws-profile"},
+		Summary:           "SSM Parameter Store parameter exists and matches the caller-asserted value (redacted in output)",
+		Permissions:       []string{"aws:ssm:GetParameter", "aws:kms:Decrypt"},
+		OutOfScope:        "Compares against a caller-supplied value (redacted in output); does not verify the running application actually loads this parameter.",
+	}
+}
 
 func (ssmEnvContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	name, want := t.Get("ssm-param"), t.Get("expect-value")
-	st, err := readSSMParameter(ctx, p, name)
+	st, err := readSSMParameter(ctx, p, t, name)
 	return judgeSSMEnv(name, want, st, err)
 }
 
@@ -77,9 +89,10 @@ func SSMEnvContract(st SSMParamState, want string) Result {
 	}
 }
 
-func readSSMParameter(ctx context.Context, p *Providers, name string) (SSMParamState, error) {
-	if p.AWS == nil {
-		return SSMParamState{}, errors.New("AWS provider not initialized")
+func readSSMParameter(ctx context.Context, p *Providers, t Target, name string) (SSMParamState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return SSMParamState{}, err
 	}
-	return p.AWS.SSMParameter(ctx, name)
+	return ap.SSMParameter(ctx, awsScopeFromTarget(t), name)
 }

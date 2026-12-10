@@ -22,6 +22,19 @@ func (securityGroupContract) Providers() []string { return []string{"aws"} }
 func (securityGroupContract) RequiredKeys() []string {
 	return []string{"security-group", "expect-ports"}
 }
+func (securityGroupContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractSecurityGroupPorts,
+		Kind:              KindAssertion,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws"},
+		RequiredKeys:      []string{"security-group", "expect-ports"},
+		OptionalKeys:      []string{"aws-region", "aws-profile"},
+		Summary:           "Security group inbound ports match the caller-asserted port list (catches exposure drift)",
+		Permissions:       []string{"aws:ec2:DescribeSecurityGroups"},
+		OutOfScope:        "Checks inbound port numbers against caller-supplied expectations; does not evaluate source CIDRs, security group references, or NACLs.",
+	}
+}
 
 func (securityGroupContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	ref := t.Get("security-group")
@@ -34,7 +47,7 @@ func (securityGroupContract) Evaluate(ctx context.Context, t Target, p *Provider
 		return cr
 	}
 
-	sg, err := readSecurityGroup(ctx, p, ref)
+	sg, err := readSecurityGroup(ctx, p, t, ref)
 	return judgeSecurityGroup(ref, intended, sg, err)
 }
 
@@ -162,9 +175,10 @@ func parsePorts(s string) ([]int, error) {
 	return out, nil
 }
 
-func readSecurityGroup(ctx context.Context, p *Providers, ref string) (SGState, error) {
-	if p.AWS == nil {
-		return SGState{}, errors.New("AWS provider not initialized")
+func readSecurityGroup(ctx context.Context, p *Providers, t Target, ref string) (SGState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return SGState{}, err
 	}
-	return p.AWS.SecurityGroup(ctx, ref)
+	return ap.SecurityGroup(ctx, awsScopeFromTarget(t), ref)
 }

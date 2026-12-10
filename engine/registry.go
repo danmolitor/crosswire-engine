@@ -3,16 +3,17 @@ package engine
 import "context"
 
 // Contract is one independent check. Verify runs every registered contract
-// whose RequiredKeys are all present in the target, sharing one read per
-// provider across all of them.
+// whose RequiredKeys are all present in the target, sharing memoized read-only
+// provider observations across all of them.
 //
-// A contract declares which providers it reads (so the engine builds only those
-// and reports their health) and whether the target carries what it needs. Its
-// Evaluate never returns a raw error: an unreadable provider or unmet
-// precondition becomes an UNKNOWN ContractResult with a reason — never coerced
-// to PASS.
+// A contract declares its metadata (kind, observation method, providers,
+// required/optional keys, least-privilege permissions, and out-of-scope
+// boundary). Its Evaluate never returns a raw error: an unreadable provider or
+// unmet precondition becomes an UNKNOWN ContractResult with a reason — never
+// coerced to PASS.
 type Contract interface {
 	Name() string
+	Meta() ContractMeta
 	Providers() []string
 	// RequiredKeys are the Target keys this contract needs; it applies to a
 	// target only when all are present. Naming them lets the engine tell a user
@@ -36,4 +37,26 @@ func init() {
 		ssmEnvContract{},
 		callbackRegisteredContract{},
 	)
+}
+
+// ContractMetas returns the metadata for every registered contract in registry
+// order.
+func ContractMetas() []ContractMeta {
+	out := make([]ContractMeta, 0, len(registry))
+	for _, c := range registry {
+		out = append(out, c.Meta())
+	}
+	return out
+}
+
+// ContractMetaByName looks up a registered contract's metadata by name
+// (case-insensitive, '-' and '_' interchangeable).
+func ContractMetaByName(name string) (ContractMeta, bool) {
+	want := normalizeContractName(name)
+	for _, c := range registry {
+		if c.Name() == want {
+			return c.Meta(), true
+		}
+	}
+	return ContractMeta{}, false
 }

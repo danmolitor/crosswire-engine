@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 )
@@ -18,12 +17,25 @@ type routesToContract struct{}
 func (routesToContract) Name() string        { return ContractRoutesTo }
 func (routesToContract) Providers() []string { return []string{"aws"} }
 func (routesToContract) RequiredKeys() []string { return []string{"alb", "target-group"} }
+func (routesToContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractRoutesTo,
+		Kind:              KindRelational,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws"},
+		RequiredKeys:      []string{"alb", "target-group"},
+		OptionalKeys:      []string{"aws-region", "aws-profile"},
+		Summary:           "ALB listener rules forward traffic to the intended target group",
+		Permissions:       []string{"aws:elasticloadbalancing:DescribeLoadBalancers", "aws:elasticloadbalancing:DescribeListeners", "aws:elasticloadbalancing:DescribeRules", "aws:elasticloadbalancing:DescribeTargetGroups"},
+		OutOfScope:        "Does not verify target group health checks, registered target health, or host/path rule precedence.",
+	}
+}
 
 func (routesToContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	albName, tgName := t.Get("alb"), t.Get("target-group")
 
-	routing, rErr := readRouting(ctx, p, albName)
-	tg, tgErr := readTargetGroup(ctx, p, tgName)
+	routing, rErr := readRouting(ctx, p, t, albName)
+	tg, tgErr := readTargetGroup(ctx, p, t, tgName)
 	return judgeRoutesTo(albName, tgName, routing, rErr, tg, tgErr)
 }
 
@@ -88,16 +100,18 @@ func RoutesToContract(routing RoutingState, tg TargetGroupState) Result {
 	}
 }
 
-func readRouting(ctx context.Context, p *Providers, albName string) (RoutingState, error) {
-	if p.AWS == nil {
-		return RoutingState{}, errors.New("AWS provider not initialized")
+func readRouting(ctx context.Context, p *Providers, t Target, albName string) (RoutingState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return RoutingState{}, err
 	}
-	return p.AWS.Routing(ctx, albName)
+	return ap.Routing(ctx, awsScopeFromTarget(t), albName)
 }
 
-func readTargetGroup(ctx context.Context, p *Providers, name string) (TargetGroupState, error) {
-	if p.AWS == nil {
-		return TargetGroupState{}, errors.New("AWS provider not initialized")
+func readTargetGroup(ctx context.Context, p *Providers, t Target, name string) (TargetGroupState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return TargetGroupState{}, err
 	}
-	return p.AWS.TargetGroup(ctx, name)
+	return ap.TargetGroup(ctx, awsScopeFromTarget(t), name)
 }

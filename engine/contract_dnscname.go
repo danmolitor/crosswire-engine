@@ -19,6 +19,19 @@ type dnsCnameContract struct{}
 func (dnsCnameContract) Name() string        { return ContractDNSCname }
 func (dnsCnameContract) Providers() []string { return []string{"cloudflare"} }
 func (dnsCnameContract) RequiredKeys() []string { return []string{"cf-record", "cf-expect-target"} }
+func (dnsCnameContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractDNSCname,
+		Kind:              KindAssertion,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"cloudflare"},
+		RequiredKeys:      []string{"cf-record", "cf-expect-target"},
+		OptionalKeys:      []string{"cf-expect-proxied", "cf-zone"},
+		Summary:           "Cloudflare CNAME exists, points to the asserted target, and matches optional proxy status",
+		Permissions:       []string{"cloudflare:zone:read", "cloudflare:dns:read"},
+		OutOfScope:        "Asserts caller-supplied target/proxy expectations; does not verify the upstream target resource itself.",
+	}
+}
 
 func (dnsCnameContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	name := t.Get("cf-record")
@@ -31,7 +44,7 @@ func (dnsCnameContract) Evaluate(ctx context.Context, t Target, p *Providers) Co
 	}
 
 	cf, cfErr := CFState{}, error(nil)
-	if zone, zErr := resolveZone(ctx, p, name); zErr != nil {
+	if zone, zErr := resolveZone(ctx, p, t, name); zErr != nil {
 		cfErr = zErr
 	} else {
 		cf, cfErr = readRecord(ctx, p, zone, name)

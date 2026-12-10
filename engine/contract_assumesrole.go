@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -20,12 +19,25 @@ type assumesRoleContract struct{}
 func (assumesRoleContract) Name() string        { return ContractAssumesRole }
 func (assumesRoleContract) Providers() []string { return []string{"aws"} }
 func (assumesRoleContract) RequiredKeys() []string { return []string{"iam-role", "github-repo"} }
+func (assumesRoleContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractAssumesRole,
+		Kind:              KindRelational,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws"},
+		RequiredKeys:      []string{"iam-role", "github-repo"},
+		OptionalKeys:      []string{"github-branch", "aws-profile"},
+		Summary:           "IAM role trust policy allows the named GitHub repository (and optional branch) via GitHub OIDC",
+		Permissions:       []string{"aws:iam:GetRole"},
+		OutOfScope:        "Does not inspect GitHub Actions workflow YAML files, OIDC provider thumbprints, or the role's permission policies.",
+	}
+}
 
 func (assumesRoleContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	roleName := t.Get("iam-role")
 	repo, branch := t.Get("github-repo"), t.Get("github-branch")
 
-	role, err := readRole(ctx, p, roleName)
+	role, err := readRole(ctx, p, t, roleName)
 	return judgeAssumesRole(roleName, repo, branch, role, err)
 }
 
@@ -138,9 +150,10 @@ func globMatch(pattern, s string) bool {
 	return strings.HasSuffix(s, parts[len(parts)-1])
 }
 
-func readRole(ctx context.Context, p *Providers, name string) (RoleState, error) {
-	if p.AWS == nil {
-		return RoleState{}, errors.New("AWS provider not initialized")
+func readRole(ctx context.Context, p *Providers, t Target, name string) (RoleState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return RoleState{}, err
 	}
-	return p.AWS.Role(ctx, name)
+	return ap.Role(ctx, awsScopeFromTarget(t), name)
 }

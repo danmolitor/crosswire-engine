@@ -10,203 +10,341 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 	cip "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	elbv2 "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
-	"gopkg.in/yaml.v3"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"golang.org/x/term"
 
 	"crosswire/engine"
+	"crosswire/internal/config"
 )
 
-// runSetup is an interactive picker that populates the AWS addressing in a
-// crosswire.yaml. It lists each resource type with the same read-only Describe/
-// List calls the contracts already use (no new IAM permissions), lets the user
-// pick one or skip, and writes the choices back — preserving any
-// Cloudflare/Cognito/GitHub sections it doesn't touch.
-//
-// It makes NO relationship judgments: each resource type is chosen on its own,
-// one at a time. It is a lookup convenience, not a discovery engine.
+// runSetup is the interactive 90-second onboarding flow:
+//  1. Ambient read-only pre-flight (AWS caller identity, Cloudflare token, local .git).
+//  2. Multi-environment, multi-region, multi-select resource picker (addressing only).
+//  3. Writes secret-free v2 crosswire.yaml.
+//  4. Offers to run `crosswire verify` immediately for instant feedback.
 func runSetup(configPath string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	in := bufio.NewReader(os.Stdin)
 
-	existing, err := loadConfig(configPath, false)
-	if err != nil {
-		return err
+	cfg := &config.File{
+		Version:      config.SchemaVersion,
+		Environments: map[string]config.Environment{},
 	}
-	cfg := &fileConfig{}
-	if existing != nil {
+	if existing, err := config.Load(configPath, false); err == nil && existing != nil {
 		cfg = existing
+		if cfg.Environments == nil {
+			cfg.Environments = map[string]config.Environment{}
+		}
 	}
 
-	fmt.Printf("Crosswire setup — populate %s (AWS resources only)\n\n", configPath)
+	fmt.Printf("Crosswire setup — populate %s\n", configPath)
+	fmt.Println("Read-only: never modifies infrastructure, never stores secrets.")
+	fmt.Println()
 
-	defProfile := firstNonEmpty(cfg.AWS.Profile, os.Getenv("AWS_PROFILE"))
-	defRegion := firstNonEmpty(cfg.AWS.Region, os.Getenv("AWS_REGION"))
-	profile := ask(in, "AWS profile", defProfile)
-	region := ask(in, "AWS region", defRegion)
-	if region == "" {
-		return fmt.Errorf("a region is required to list resources")
-	}
-	cfg.AWS.Profile = profile
-	cfg.AWS.Region = region
-
-	opts := []func(*config.LoadOptions) error{config.WithRegion(region)}
-	if profile != "" {
-		opts = append(opts, config.WithSharedConfigProfile(profile))
-	}
-	awsCfg, err := config.LoadDefaultConfig(ctx, opts...)
-	if err != nil {
-		return fmt.Errorf("load AWS credentials: %w", err)
-	}
-	ec2c := ec2.NewFromConfig(awsCfg)
-	elbc := elbv2.NewFromConfig(awsCfg)
-	acmc := acm.NewFromConfig(awsCfg)
-
-	// Each resource type is picked independently. A blank pick skips it and
-	// leaves any existing value untouched.
-	fmt.Println("\n── EC2 instances (EC2_INSTANCE_PROFILE) ──")
-	if v, ok := pick(ctx, in, "EC2 instance", listEC2(ctx, ec2c)); ok {
-		cfg.EC2 = v
-	}
-	fmt.Println("\n── Load balancers (ACM_SNI_ATTACHMENT, ALB_ROUTES_TO_TG) ──")
-	if v, ok := pick(ctx, in, "load balancer", listALBs(ctx, elbc)); ok {
-		cfg.ALB = v
-	}
-	fmt.Println("\n── ACM certificates (ACM_SNI_ATTACHMENT, ACM_DNS_VALIDATION) ──")
-	if v, ok := pick(ctx, in, "certificate domain", listCerts(ctx, acmc)); ok {
-		cfg.Domain = v
-	}
-	fmt.Println("\n── Security groups (SECURITY_GROUP_PORTS) ──")
-	if v, ok := pick(ctx, in, "security group", listSGs(ctx, ec2c)); ok {
-		cfg.SecurityGroup = v
+	// --- 1. Ambient pre-flight ---
+	fmt.Println("Detected locally:")
+	defProfile := firstNonEmpty(os.Getenv("AWS_PROFILE"), cfg.Defaults.AWS.Profile)
+	awsAccount := detectAWSAccount(ctx, defProfile)
+	if awsAccount != "" {
+		profLabel := defProfile
+		if profLabel == "" {
+			profLabel = "default"
+		}
+		fmt.Printf("  ✓ AWS         profile %q · account %s\n", profLabel, awsAccount)
+	} else {
+		fmt.Println("  – AWS         not detected (configure ~/.aws or AWS_PROFILE)")
 	}
 
-	// --- Cloudflare ---
-	enteredCFToken := setupCloudflare(ctx, in, cfg)
-
-	// --- Cognito ---
-	setupCognito(ctx, in, cfg, awsCfg, region)
-
-	fmt.Printf("\nAbout to write %s:\n", configPath)
-	row := func(label, val string) { fmt.Printf("  %-17s %s\n", label, val) }
-	row("aws.profile:", orDash(cfg.AWS.Profile))
-	row("aws.region:", cfg.AWS.Region)
-	row("domain:", orDash(cfg.Domain))
-	row("alb:", orDash(cfg.ALB))
-	row("ec2:", orDash(cfg.EC2))
-	row("security_group:", orDash(cfg.SecurityGroup))
-	row("cloudflare.zone:", orDash(cfg.Cloudflare.Zone))
-	row("cognito.pool_id:", orDash(cfg.Cognito.PoolID))
-	row("cognito.domain:", orDash(firstNonEmpty(cfg.Cognito.DomainPrefix, cfg.Cognito.CustomDomain)))
-	if cfg.GitHub.Repo != "" {
-		fmt.Println("  (existing github section preserved)")
+	cfToken := os.Getenv("CLOUDFLARE_API_TOKEN")
+	enteredCFToken := false
+	var cfZones []engine.CFZoneInfo
+	if cfToken != "" {
+		if z, err := engine.ListCloudflareZones(ctx, cfToken); err == nil {
+			cfZones = z
+			fmt.Printf("  ✓ Cloudflare  CLOUDFLARE_API_TOKEN (%d zone(s) visible)\n", len(z))
+		} else {
+			fmt.Printf("  ! Cloudflare  CLOUDFLARE_API_TOKEN set, but could not list zones (%s)\n", friendlyErr(err))
+		}
+	} else {
+		fmt.Println("  – Cloudflare  CLOUDFLARE_API_TOKEN not set")
 	}
-	fmt.Println("  note: expected counterparts stay call-time flags —")
-	fmt.Println("        ALB_ROUTES_TO_TG needs --target-group, EC2_INSTANCE_PROFILE needs")
-	fmt.Println("        --instance-profile, SECURITY_GROUP_PORTS needs --expect-ports.")
 
-	if strings.ToLower(ask(in, "\nWrite "+configPath+"? [y/N]", "")) != "y" {
+	gitInfo := config.DetectGit(".")
+	if gitInfo.Repo != "" {
+		branchNote := ""
+		if gitInfo.Branch != "" {
+			branchNote = fmt.Sprintf(" (branch: %s)", gitInfo.Branch)
+		}
+		fmt.Printf("  ✓ Git         %s%s\n", gitInfo.Repo, branchNote)
+		if cfg.Defaults.GitHub.Repo == "" {
+			cfg.Defaults.GitHub.Repo = gitInfo.Repo
+		}
+	} else {
+		fmt.Println("  – Git         no GitHub origin remote detected")
+	}
+	fmt.Println()
+
+	// --- 2. Shared defaults (AWS profile + Cloudflare zone) ---
+	profile := ask(in, "AWS profile (blank for default chain)", defProfile)
+	cfg.Defaults.AWS.Profile = profile
+
+	if cfToken == "" {
+		fmt.Println("\n── Cloudflare (ACM_DNS_VALIDATION, DNS_CNAME) ──")
+		tok := askSecret(in, "Cloudflare API token (Zone:Read, blank to skip)")
+		if tok != "" {
+			cfToken = tok
+			enteredCFToken = true
+			z, err := engine.ListCloudflareZones(ctx, cfToken)
+			if err != nil {
+				fmt.Printf("  (could not list zones: %s — skipping)\n", friendlyErr(err))
+			} else {
+				cfZones = z
+			}
+		} else {
+			fmt.Println("  (skipped)")
+		}
+	}
+	if len(cfZones) > 0 {
+		fmt.Println("\n── Default Cloudflare zone ──")
+		items := make([]choice, 0, len(cfZones))
+		for _, z := range cfZones {
+			items = append(items, choice{label: fmt.Sprintf("%-28s %s", z.Name, z.ID), value: z.Name})
+		}
+		if v, ok := pickOne(in, "Cloudflare zone", items); ok {
+			cfg.Defaults.Cloudflare.Zone = v
+		}
+	}
+
+	// --- 3. Multi-environment setup loop ---
+	defaultEnvName := "prod"
+	for {
+		fmt.Println()
+		envName := ask(in, "Environment name", defaultEnvName)
+		if envName == "" {
+			break
+		}
+		env := cfg.Environments[envName]
+		defRegions := firstNonEmpty(env.AWS.Region, os.Getenv("AWS_REGION"), cfg.Defaults.AWS.Region, "us-east-1")
+		regionInput := ask(in, fmt.Sprintf("AWS region(s) for %q (comma-separated)", envName), defRegions)
+		regions := splitList(regionInput)
+		if len(regions) == 0 {
+			regions = []string{"us-east-1"}
+		}
+		env.AWS.Region = regions[0]
+		if cfg.Defaults.AWS.Region == "" {
+			cfg.Defaults.AWS.Region = regions[0]
+		}
+		if env.GitHub.Branch == "" && gitInfo.Branch != "" && envName == "prod" {
+			env.GitHub.Branch = gitInfo.Branch
+		}
+
+		// Scan AWS resources across all requested regions.
+		var certItems, albItems, ec2Items, sgItems, poolItems []regionalChoice
+		multiRegion := len(regions) > 1
+		for _, reg := range regions {
+			awsCfg, err := loadAWSConfig(ctx, profile, reg)
+			if err != nil {
+				fmt.Printf("  (could not load AWS config for %s: %s)\n", reg, friendlyErr(err))
+				continue
+			}
+			ec2c := ec2.NewFromConfig(awsCfg)
+			elbc := elbv2.NewFromConfig(awsCfg)
+			acmc := acm.NewFromConfig(awsCfg)
+			cipc := cip.NewFromConfig(awsCfg)
+
+			certItems = append(certItems, listCertsRegional(ctx, acmc, reg, multiRegion)...)
+			albItems = append(albItems, listALBsRegional(ctx, elbc, reg, multiRegion)...)
+			ec2Items = append(ec2Items, listEC2Regional(ctx, ec2c, reg, multiRegion)...)
+			sgItems = append(sgItems, listSGsRegional(ctx, ec2c, reg, multiRegion)...)
+			poolItems = append(poolItems, listPoolsRegional(ctx, cipc, reg, multiRegion)...)
+		}
+
+		if len(certItems) > 0 {
+			fmt.Printf("\n── %s: ACM certificates (ACM_DNS_VALIDATION, ACM_SNI_ATTACHMENT) ──\n", envName)
+			if picks := pickMultiRegional(in, "certificate(s)", certItems); len(picks) > 0 {
+				env.Domains = nil
+				for _, p := range picks {
+					d := config.DomainTarget{Name: p.value}
+					if p.region != env.AWS.Region {
+						d.Region = p.region
+					}
+					env.Domains = append(env.Domains, d)
+				}
+			}
+		}
+
+		if len(albItems) > 0 {
+			fmt.Printf("\n── %s: Load balancers (ACM_SNI_ATTACHMENT, ALB_ROUTES_TO_TG) ──\n", envName)
+			if picks := pickMultiRegional(in, "load balancer(s)", albItems); len(picks) > 0 {
+				env.ALBs = nil
+				for _, p := range picks {
+					a := config.ALBTarget{Name: p.value}
+					if p.region != env.AWS.Region {
+						a.Region = p.region
+					}
+					env.ALBs = append(env.ALBs, a)
+				}
+			}
+		}
+
+		// Optional explicit domain <-> ALB pairing when multiple domains or ALBs exist.
+		if len(env.Domains) > 0 && len(env.ALBs) > 0 && (len(env.Domains) > 1 || len(env.ALBs) > 1) {
+			fmt.Printf("\n── %s: Pair domains to ALBs (optional, for ACM_SNI_ATTACHMENT) ──\n", envName)
+			albChoices := make([]choice, len(env.ALBs))
+			for i, a := range env.ALBs {
+				reg := firstNonEmpty(a.Region, env.AWS.Region)
+				albChoices[i] = choice{label: fmt.Sprintf("%-26s (%s)", a.Name, reg), value: a.Name}
+			}
+			for i := range env.Domains {
+				fmt.Printf("  Domain %s:\n", env.Domains[i].Name)
+				if v, ok := pickOne(in, "ALB for "+env.Domains[i].Name, albChoices); ok {
+					env.Domains[i].ALB = v
+				}
+			}
+		}
+
+		if len(poolItems) > 0 {
+			fmt.Printf("\n── %s: Cognito user pools (CALLBACK_REGISTERED) ──\n", envName)
+			if picks := pickMultiRegional(in, "user pool(s)", poolItems); len(picks) > 0 {
+				env.CognitoPools = nil
+				for _, p := range picks {
+					cp := config.CognitoTarget{PoolID: p.value}
+					if p.region != env.AWS.Region {
+						cp.Region = p.region
+					}
+					if awsCfg, err := loadAWSConfig(ctx, profile, p.region); err == nil {
+						if cog, err := engine.ReadCognito(ctx, cip.NewFromConfig(awsCfg), p.region, p.value); err == nil {
+							cp.CustomDomain = cog.CustomDomain
+							if cp.CustomDomain == "" {
+								cp.DomainPrefix = cog.Domain
+							}
+						}
+					}
+					env.CognitoPools = append(env.CognitoPools, cp)
+				}
+			}
+		} else {
+			fmt.Printf("\n── %s: Cognito user pools (CALLBACK_REGISTERED) ──\n", envName)
+			if poolID := ask(in, "Cognito user pool id (blank to skip)", ""); poolID != "" {
+				env.CognitoPools = []config.CognitoTarget{{PoolID: poolID}}
+			}
+		}
+
+		if len(ec2Items) > 0 {
+			fmt.Printf("\n── %s: EC2 instances (EC2_INSTANCE_PROFILE) ──\n", envName)
+			if picks := pickMultiRegional(in, "EC2 instance(s)", ec2Items); len(picks) > 0 {
+				env.EC2 = nil
+				for _, p := range picks {
+					e := config.EC2Target{Ref: p.value}
+					if p.region != env.AWS.Region {
+						e.Region = p.region
+					}
+					env.EC2 = append(env.EC2, e)
+				}
+			}
+		}
+
+		if len(sgItems) > 0 {
+			fmt.Printf("\n── %s: Security groups (SECURITY_GROUP_PORTS) ──\n", envName)
+			if picks := pickMultiRegional(in, "security group(s)", sgItems); len(picks) > 0 {
+				env.SecurityGroups = nil
+				for _, p := range picks {
+					sg := config.SGTarget{Ref: p.value}
+					if p.region != env.AWS.Region {
+						sg.Region = p.region
+					}
+					env.SecurityGroups = append(env.SecurityGroups, sg)
+				}
+			}
+		}
+
+		cfg.Environments[envName] = env
+
+		if !askYesNo(in, "\nAdd another environment (e.g. staging)?", false) {
+			break
+		}
+		defaultEnvName = "staging"
+	}
+
+	// --- 4. Confirm & write ---
+	fmt.Printf("\nAbout to write %s (v%d, secret-free):\n", configPath, config.SchemaVersion)
+	fmt.Printf("  defaults.aws.profile:     %s\n", orDash(cfg.Defaults.AWS.Profile))
+	fmt.Printf("  defaults.cloudflare.zone: %s\n", orDash(cfg.Defaults.Cloudflare.Zone))
+	fmt.Printf("  defaults.github.repo:     %s\n", orDash(cfg.Defaults.GitHub.Repo))
+	for _, name := range cfg.EnvironmentNames() {
+		e := cfg.Environments[name]
+		fmt.Printf("  env %-12s region=%s  domains=%d  albs=%d  cognito=%d  ec2=%d  sgs=%d\n",
+			name+":", orDash(e.AWS.Region), len(e.Domains), len(e.ALBs), len(e.CognitoPools), len(e.EC2), len(e.SecurityGroups))
+	}
+
+	if !askYesNo(in, "\nWrite "+configPath+"?", true) {
 		fmt.Println("Aborted — nothing written.")
 		return nil
 	}
-
-	out, err := yaml.Marshal(cfg)
-	if err != nil {
+	if err := config.Save(configPath, cfg); err != nil {
 		return err
 	}
-	if err := os.WriteFile(configPath, out, 0o644); err != nil {
-		return err
-	}
-	fmt.Printf("Wrote %s.\n", configPath)
+	fmt.Printf("Wrote %s (secret-free — safe to commit).\n", configPath)
 	if enteredCFToken {
-		fmt.Println("Note: the Cloudflare token you entered was NOT saved to the config (no secrets there).")
-		fmt.Println("      Set it as an env var so runs pick it up:  export CLOUDFLARE_API_TOKEN=...")
+		fmt.Println("Note: your Cloudflare token was NOT written to disk.")
+		fmt.Println("      Export it for future runs:  export CLOUDFLARE_API_TOKEN=...")
 	}
-	fmt.Println("Next: crosswire verify --contract <name>  (see: crosswire verify)")
+
+	// --- 5. Immediate verification payoff ---
+	if askYesNo(in, "\nRun verification now?", true) {
+		fmt.Println()
+		ov := config.Overrides{CloudflareToken: cfToken}
+		runs, err := cfg.BuildRuns(nil, ov, false)
+		if err != nil {
+			fmt.Printf("Could not build verification targets: %v\n", err)
+		} else if len(runs) == 0 {
+			fmt.Println("No contracts runnable yet without call-time flags (see `crosswire verify --help`).")
+		} else {
+			rep, err := engine.VerifyBatch(context.Background(), runs, cfg.BaseRunConfig(ov), nil)
+			if err != nil {
+				fmt.Printf("Verify error: %v\n", err)
+			} else {
+				printReport(rep)
+			}
+		}
+	}
+
+	fmt.Println("\nNext steps:")
+	fmt.Println("  • Run anytime:       crosswire verify")
+	fmt.Println("  • Wire AI agent:     crosswire mcp --print-config")
+	fmt.Println("  • Min IAM policy:    crosswire permissions")
 	return nil
 }
 
-// setupCloudflare handles the Cloudflare token check + zone picker. Returns true
-// if the user entered the token interactively (so we can remind them to set it
-// as an env var). The token is never written to the config.
-func setupCloudflare(ctx context.Context, in *bufio.Reader, cfg *fileConfig) bool {
-	fmt.Println("\n── Cloudflare zones (ACM_DNS_VALIDATION, DNS_CNAME) ──")
-	token := os.Getenv("CLOUDFLARE_API_TOKEN")
-	entered := false
-	if token == "" {
-		fmt.Println("  CLOUDFLARE_API_TOKEN is not set in the environment.")
-		token = ask(in, "  Cloudflare API token (Zone:Read — blank to skip Cloudflare)", "")
-		entered = token != ""
-	}
-	if token == "" {
-		fmt.Println("  (skipped — no token)")
-		return false
-	}
-	zones, err := engine.ListCloudflareZones(ctx, token)
+func detectAWSAccount(ctx context.Context, profile string) string {
+	awsCfg, err := loadAWSConfig(ctx, profile, "us-east-1")
 	if err != nil {
-		fmt.Printf("  (could not list zones: %v — skipping)\n", err)
-		return entered
+		return ""
 	}
-	items := make([]choice, 0, len(zones))
-	for _, z := range zones {
-		items = append(items, choice{label: fmt.Sprintf("%-28s %s", z.Name, z.ID), value: z.Name})
+	out, err := sts.NewFromConfig(awsCfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return ""
 	}
-	if v, ok := pick(ctx, in, "Cloudflare zone", items); ok {
-		cfg.Cloudflare.Zone = v
-	}
-	return entered
+	return aws.ToString(out.Account)
 }
 
-// setupCognito lists user pools (via the optional ListUserPools; falls back to
-// prompting for the id if it isn't granted), then resolves the selected pool's
-// domain with the already-used DescribeUserPool and writes pool_id + domain.
-func setupCognito(ctx context.Context, in *bufio.Reader, cfg *fileConfig, awsCfg aws.Config, region string) {
-	fmt.Println("\n── Cognito user pools (CALLBACK_REGISTERED) ──")
-	cipc := cip.NewFromConfig(awsCfg)
-
-	poolID := ""
-	pools, err := engine.ListCognitoPools(ctx, cipc)
-	switch {
-	case err != nil:
-		fmt.Printf("  (could not list pools — cognito-idp:ListUserPools not granted? %v)\n", err)
-		poolID = ask(in, "  Cognito user pool id (or blank to skip)", "")
-	case len(pools) == 0:
-		fmt.Println("  (none found — skipping)")
-	default:
-		items := make([]choice, 0, len(pools))
-		for _, p := range pools {
-			items = append(items, choice{label: fmt.Sprintf("%-24s %s", p.Name, p.ID), value: p.ID})
-		}
-		if v, ok := pick(ctx, in, "user pool", items); ok {
-			poolID = v
-		}
+func loadAWSConfig(ctx context.Context, profile, region string) (aws.Config, error) {
+	var opts []func(*awsconfig.LoadOptions) error
+	if profile != "" {
+		opts = append(opts, awsconfig.WithSharedConfigProfile(profile))
 	}
-	if poolID == "" {
-		return
+	if region != "" {
+		opts = append(opts, awsconfig.WithRegion(region))
 	}
-	cfg.Cognito.PoolID = poolID
-
-	// Resolve the pool's domain (addressing — which pool, not an assertion).
-	cog, err := engine.ReadCognito(ctx, cipc, region, poolID)
-	if err != nil {
-		fmt.Printf("  (wrote pool_id; could not read its domain: %v)\n", err)
-		return
-	}
-	if cog.CustomDomain != "" {
-		cfg.Cognito.CustomDomain = cog.CustomDomain
-		cfg.Cognito.DomainPrefix = ""
-		fmt.Printf("  -> pool %s (custom domain %s)\n", poolID, cog.CustomDomain)
-	} else {
-		cfg.Cognito.DomainPrefix = cog.Domain
-		cfg.Cognito.CustomDomain = ""
-		fmt.Printf("  -> pool %s (domain prefix %s)\n", poolID, orDash(cog.Domain))
-	}
+	return awsconfig.LoadDefaultConfig(ctx, opts...)
 }
 
 // --- input helpers ---
@@ -225,11 +363,44 @@ func ask(in *bufio.Reader, label, def string) string {
 	return line
 }
 
+func askYesNo(in *bufio.Reader, label string, defYes bool) bool {
+	hint := "[y/N]"
+	if defYes {
+		hint = "[Y/n]"
+	}
+	fmt.Printf("%s %s: ", label, hint)
+	line, _ := in.ReadString('\n')
+	line = strings.ToLower(strings.TrimSpace(line))
+	if line == "" {
+		return defYes
+	}
+	return line == "y" || line == "yes"
+}
+
+// askSecret reads a secret without echoing to the terminal when stdin is a TTY.
+func askSecret(in *bufio.Reader, label string) string {
+	fmt.Printf("%s: ", label)
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		b, err := term.ReadPassword(fd)
+		fmt.Println()
+		if err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	line, _ := in.ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
 type choice struct{ label, value string }
 
-// pick prints a numbered list and returns (value, true) on a selection, or
-// ("", false) if the user skips or the list is empty.
-func pick(ctx context.Context, in *bufio.Reader, typeName string, items []choice) (string, bool) {
+type regionalChoice struct {
+	label  string
+	value  string
+	region string
+}
+
+func pickOne(in *bufio.Reader, typeName string, items []choice) (string, bool) {
 	if len(items) == 0 {
 		fmt.Printf("  (none found — skipping)\n")
 		return "", false
@@ -252,53 +423,115 @@ func pick(ctx context.Context, in *bufio.Reader, typeName string, items []choice
 	}
 }
 
-// --- listers (all read-only, same actions the contract readers use) ---
+func pickMultiRegional(in *bufio.Reader, typeName string, items []regionalChoice) []regionalChoice {
+	if len(items) == 0 {
+		return nil
+	}
+	for i, it := range items {
+		fmt.Printf("  %d) %s\n", i+1, it.label)
+	}
+	for {
+		fmt.Printf("Select %s [e.g. 1,2 or 'all', Enter to skip]: ", typeName)
+		line, _ := in.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return nil
+		}
+		if strings.EqualFold(line, "all") {
+			return items
+		}
+		var picked []regionalChoice
+		seen := map[int]bool{}
+		valid := true
+		for _, tok := range strings.Split(line, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			n, err := strconv.Atoi(tok)
+			if err != nil || n < 1 || n > len(items) {
+				valid = false
+				break
+			}
+			if !seen[n] {
+				seen[n] = true
+				picked = append(picked, items[n-1])
+			}
+		}
+		if valid && len(picked) > 0 {
+			vals := make([]string, len(picked))
+			for i, p := range picked {
+				vals[i] = p.value
+			}
+			fmt.Printf("  -> %s\n", strings.Join(vals, ", "))
+			return picked
+		}
+		fmt.Println("  invalid — enter comma-separated numbers, 'all', or press Enter to skip")
+	}
+}
 
-func listEC2(ctx context.Context, cli *ec2.Client) []choice {
-	out, err := cli.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+// --- regional listers (all read-only, same actions the contract readers use) ---
+
+func regionTag(reg string, show bool) string {
+	if !show {
+		return ""
+	}
+	return " [" + reg + "]"
+}
+
+func listEC2Regional(ctx context.Context, cli *ec2.Client, reg string, showReg bool) []regionalChoice {
+	var items []regionalChoice
+	p := ec2.NewDescribeInstancesPaginator(cli, &ec2.DescribeInstancesInput{
 		Filters: []ec2types.Filter{{Name: aws.String("instance-state-name"), Values: []string{"running", "stopped", "pending", "stopping"}}},
 	})
-	if err != nil {
-		return listErr("EC2 instances", err)
-	}
-	var items []choice
-	for _, r := range out.Reservations {
-		for _, inst := range r.Instances {
-			id := aws.ToString(inst.InstanceId)
-			state := ""
-			if inst.State != nil {
-				state = string(inst.State.Name)
+	for p.HasMorePages() {
+		out, err := p.NextPage(ctx)
+		if err != nil {
+			listErr("EC2 instances ("+reg+")", err)
+			return nil
+		}
+		for _, r := range out.Reservations {
+			for _, inst := range r.Instances {
+				id := aws.ToString(inst.InstanceId)
+				state := ""
+				if inst.State != nil {
+					state = string(inst.State.Name)
+				}
+				items = append(items, regionalChoice{
+					label:  fmt.Sprintf("%-20s %-20s %s%s", id, orDash(tagValue(inst.Tags, "Name")), state, regionTag(reg, showReg)),
+					value:  id,
+					region: reg,
+				})
 			}
-			items = append(items, choice{
-				label: fmt.Sprintf("%-20s %-20s %s", id, orDash(tagValue(inst.Tags, "Name")), state),
-				value: id,
-			})
 		}
 	}
 	return items
 }
 
-func listALBs(ctx context.Context, cli *elbv2.Client) []choice {
+func listALBsRegional(ctx context.Context, cli *elbv2.Client, reg string, showReg bool) []regionalChoice {
 	out, err := cli.DescribeLoadBalancers(ctx, &elbv2.DescribeLoadBalancersInput{})
 	if err != nil {
-		return listErr("load balancers", err)
+		listErr("load balancers ("+reg+")", err)
+		return nil
 	}
-	var items []choice
+	var items []regionalChoice
 	for _, lb := range out.LoadBalancers {
 		state := ""
 		if lb.State != nil {
 			state = string(lb.State.Code)
 		}
-		items = append(items, choice{
-			label: fmt.Sprintf("%-26s %-12s %s", aws.ToString(lb.LoadBalancerName), string(lb.Type), state),
-			value: aws.ToString(lb.LoadBalancerName),
+		name := aws.ToString(lb.LoadBalancerName)
+		items = append(items, regionalChoice{
+			label:  fmt.Sprintf("%-26s %-12s %s%s", name, string(lb.Type), state, regionTag(reg, showReg)),
+			value:  name,
+			region: reg,
 		})
 	}
 	return items
 }
 
-func listCerts(ctx context.Context, cli *acm.Client) []choice {
-	var items []choice
+func listCertsRegional(ctx context.Context, cli *acm.Client, reg string, showReg bool) []regionalChoice {
+	var items []regionalChoice
 	p := acm.NewListCertificatesPaginator(cli, &acm.ListCertificatesInput{
 		CertificateStatuses: []acmtypes.CertificateStatus{
 			acmtypes.CertificateStatusIssued,
@@ -308,38 +541,69 @@ func listCerts(ctx context.Context, cli *acm.Client) []choice {
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
-			return listErr("ACM certificates", err)
+			listErr("ACM certificates ("+reg+")", err)
+			return nil
 		}
 		for _, c := range page.CertificateSummaryList {
-			items = append(items, choice{
-				label: fmt.Sprintf("%-32s %s", aws.ToString(c.DomainName), string(c.Status)),
-				value: aws.ToString(c.DomainName),
+			dn := aws.ToString(c.DomainName)
+			items = append(items, regionalChoice{
+				label:  fmt.Sprintf("%-32s %s%s", dn, string(c.Status), regionTag(reg, showReg)),
+				value:  dn,
+				region: reg,
 			})
 		}
 	}
 	return items
 }
 
-func listSGs(ctx context.Context, cli *ec2.Client) []choice {
-	out, err := cli.DescribeSecurityGroups(ctx, &ec2.DescribeSecurityGroupsInput{})
-	if err != nil {
-		return listErr("security groups", err)
+func listSGsRegional(ctx context.Context, cli *ec2.Client, reg string, showReg bool) []regionalChoice {
+	var items []regionalChoice
+	p := ec2.NewDescribeSecurityGroupsPaginator(cli, &ec2.DescribeSecurityGroupsInput{})
+	for p.HasMorePages() {
+		out, err := p.NextPage(ctx)
+		if err != nil {
+			listErr("security groups ("+reg+")", err)
+			return nil
+		}
+		for _, sg := range out.SecurityGroups {
+			id := aws.ToString(sg.GroupId)
+			items = append(items, regionalChoice{
+				label:  fmt.Sprintf("%-22s %s%s", id, aws.ToString(sg.GroupName), regionTag(reg, showReg)),
+				value:  id,
+				region: reg,
+			})
+		}
 	}
-	var items []choice
-	for _, sg := range out.SecurityGroups {
-		items = append(items, choice{
-			label: fmt.Sprintf("%-22s %s", aws.ToString(sg.GroupId), aws.ToString(sg.GroupName)),
-			value: aws.ToString(sg.GroupId),
+	return items
+}
+
+func listPoolsRegional(ctx context.Context, cli *cip.Client, reg string, showReg bool) []regionalChoice {
+	pools, err := engine.ListCognitoPools(ctx, cli)
+	if err != nil {
+		// cognito-idp:ListUserPools is optional; stay quiet unless unexpected.
+		return nil
+	}
+	var items []regionalChoice
+	for _, p := range pools {
+		items = append(items, regionalChoice{
+			label:  fmt.Sprintf("%-24s %s%s", p.Name, p.ID, regionTag(reg, showReg)),
+			value:  p.ID,
+			region: reg,
 		})
 	}
 	return items
 }
 
-// listErr surfaces a listing failure inline (e.g. an unexpected AccessDenied)
-// and returns no items, so the type is simply skipped rather than aborting.
-func listErr(what string, err error) []choice {
-	fmt.Printf("  (could not list %s: %v)\n", what, err)
-	return nil
+func listErr(what string, err error) {
+	fmt.Printf("  (could not list %s: %s)\n", what, friendlyErr(err))
+}
+
+func friendlyErr(err error) string {
+	s := err.Error()
+	if strings.Contains(s, "AccessDenied") || strings.Contains(s, "UnauthorizedOperation") {
+		return "access denied — run `crosswire permissions` for the minimal read-only IAM policy"
+	}
+	return s
 }
 
 func tagValue(tags []ec2types.Tag, key string) string {
@@ -351,11 +615,13 @@ func tagValue(tags []ec2types.Tag, key string) string {
 	return ""
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
 	}
-	return b
+	return ""
 }
 
 func orDash(s string) string {

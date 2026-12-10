@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 )
@@ -20,19 +19,26 @@ type sniAttachmentContract struct{}
 func (sniAttachmentContract) Name() string        { return ContractSNIAttachment }
 func (sniAttachmentContract) Providers() []string { return []string{"aws"} }
 func (sniAttachmentContract) RequiredKeys() []string { return []string{"domain", "alb"} }
+func (sniAttachmentContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractSNIAttachment,
+		Kind:              KindRelational,
+		ObservationMethod: ObservationAPI,
+		Providers:         []string{"aws"},
+		RequiredKeys:      []string{"domain", "alb"},
+		OptionalKeys:      []string{"aws-region", "aws-profile"},
+		Summary:           "ACM certificate ARN for the domain is attached to an HTTPS listener on the target ALB",
+		Permissions:       []string{"aws:acm:ListCertificates", "aws:acm:DescribeCertificate", "aws:elasticloadbalancing:DescribeLoadBalancers", "aws:elasticloadbalancing:DescribeListeners", "aws:elasticloadbalancing:DescribeListenerCertificates"},
+		OutOfScope:        "Does not perform a live TLS handshake against the ALB endpoint or verify certificate expiry.",
+	}
+}
 
 func (sniAttachmentContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	domain, albName := t.Domain(), t.Get("alb")
 
 	// Cert read is shared (memoized) with dns-validation when both run.
-	cert, certErr := readCert(ctx, p, domain)
-
-	alb, albErr := ALBState{}, error(nil)
-	if p.AWS == nil {
-		albErr = errors.New("AWS provider not initialized")
-	} else {
-		alb, albErr = p.AWS.ALB(ctx, albName)
-	}
+	cert, certErr := readCert(ctx, p, t, domain)
+	alb, albErr := readALB(ctx, p, t, albName)
 	return judgeSNI(domain, albName, cert, certErr, alb, albErr)
 }
 

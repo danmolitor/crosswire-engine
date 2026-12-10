@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 )
 
@@ -37,10 +36,23 @@ type callbackRegisteredContract struct{}
 func (callbackRegisteredContract) Name() string        { return ContractCallbackRegistered }
 func (callbackRegisteredContract) Providers() []string { return []string{"aws", "google"} }
 func (callbackRegisteredContract) RequiredKeys() []string { return []string{"cognito-pool"} }
+func (callbackRegisteredContract) Meta() ContractMeta {
+	return ContractMeta{
+		Name:              ContractCallbackRegistered,
+		Kind:              KindRelational,
+		ObservationMethod: ObservationProbe,
+		Providers:         []string{"aws", "google"},
+		RequiredKeys:      []string{"cognito-pool"},
+		OptionalKeys:      []string{"aws-region", "aws-profile"},
+		Summary:           "Cognito hosted-domain /oauth2/idpresponse URL is accepted as a registered redirect URI on the pool's Google OAuth client",
+		Permissions:       []string{"aws:cognito-idp:DescribeUserPool", "aws:cognito-idp:DescribeIdentityProvider"},
+		OutOfScope:        "Verifies Google accepts the Cognito idpresponse URI via an unauthenticated authorize-endpoint probe; does not verify Google OAuth consent screen publishing status or Cognito App Client callbacks.",
+	}
+}
 
 func (callbackRegisteredContract) Evaluate(ctx context.Context, t Target, p *Providers) ContractResult {
 	poolID := t.Get("cognito-pool")
-	cog, cogErr := readCognito(ctx, p, poolID)
+	cog, cogErr := readCognito(ctx, p, t, poolID)
 
 	// Only probe Google once Cognito has given us something to probe with.
 	var probe GoogleProbeState
@@ -119,15 +131,17 @@ func CallbackRegisteredContract(cog CognitoState, probe GoogleProbeState) Result
 }
 
 func probeGoogle(ctx context.Context, p *Providers, clientID, redirectURI string) (GoogleProbeState, error) {
-	if p.Google == nil {
-		return GoogleProbeState{}, errors.New("Google provider not initialized")
+	gp, err := p.google(ctx)
+	if err != nil {
+		return GoogleProbeState{}, err
 	}
-	return p.Google.Probe(ctx, clientID, redirectURI)
+	return gp.Probe(ctx, clientID, redirectURI)
 }
 
-func readCognito(ctx context.Context, p *Providers, poolID string) (CognitoState, error) {
-	if p.AWS == nil {
-		return CognitoState{}, errors.New("AWS provider not initialized")
+func readCognito(ctx context.Context, p *Providers, t Target, poolID string) (CognitoState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return CognitoState{}, err
 	}
-	return p.AWS.Cognito(ctx, poolID)
+	return ap.Cognito(ctx, awsScopeFromTarget(t), poolID)
 }

@@ -118,15 +118,57 @@ type Result struct {
 	Observed    string      `json:"observed"`
 }
 
+// ContractKind classifies a contract per CHARTER.md.
+type ContractKind string
+
+const (
+	KindRelational ContractKind = "relational"
+	KindBehavioral ContractKind = "behavioral"
+	KindAssertion  ContractKind = "assertion"
+)
+
+// ObservationMethod records how a contract gathers its evidence.
+type ObservationMethod string
+
+const (
+	ObservationAPI   ObservationMethod = "api"
+	ObservationProbe ObservationMethod = "probe"
+)
+
+// ContractMeta describes a registered contract's obligation, inputs,
+// least-privilege permissions, and explicit coverage boundary.
+type ContractMeta struct {
+	Name              string            `json:"name"`
+	Kind              ContractKind      `json:"kind"`
+	ObservationMethod ObservationMethod `json:"observation_method"`
+	Providers         []string          `json:"providers"`
+	RequiredKeys      []string          `json:"required_keys"`
+	OptionalKeys      []string          `json:"optional_keys,omitempty"`
+	Summary           string            `json:"summary"`
+	Permissions       []string          `json:"permissions"`
+	OutOfScope        string            `json:"out_of_scope"`
+}
+
+// TargetRun binds one Target (addressing keys) to an optional environment label
+// and per-run scope overrides (region, profile, Cloudflare zone).
+type TargetRun struct {
+	Env    string
+	Target Target
+	Config RunConfig
+}
+
 // ContractResult is one contract's entry in a Report.
 type ContractResult struct {
-	Contract    string            `json:"contract"`
-	Status      Status            `json:"status"`
-	FailureMode FailureMode       `json:"failure_mode,omitempty"`
-	Expected    string            `json:"expected,omitempty"`
-	Observed    string            `json:"observed,omitempty"`
-	Reason      string            `json:"reason,omitempty"`  // why Unknown, when it is
-	Context     map[string]string `json:"context,omitempty"` // small contract-specific facts (e.g. acm_status)
+	Env               string            `json:"env,omitempty"`
+	Contract          string            `json:"contract"`
+	Kind              ContractKind      `json:"kind,omitempty"`
+	ObservationMethod ObservationMethod `json:"observation_method,omitempty"`
+	Status            Status            `json:"status"`
+	FailureMode       FailureMode       `json:"failure_mode,omitempty"`
+	Expected          string            `json:"expected,omitempty"`
+	Observed          string            `json:"observed,omitempty"`
+	Reason            string            `json:"reason,omitempty"`  // why Unknown, when it is
+	Context           map[string]string `json:"context,omitempty"` // small contract-specific facts (e.g. acm_status)
 }
 
 // ProviderRead records whether a provider's current state could be read at all.
@@ -142,7 +184,8 @@ type ProviderRead struct {
 // individual outcome (not just the worst one) and the read-state of every
 // provider consulted.
 type Report struct {
-	Domain        string           `json:"domain"`
+	Domain        string           `json:"domain,omitempty"`
+	Environments  []string         `json:"environments,omitempty"`
 	OverallStatus Status           `json:"overall_status"`
 	Results       []ContractResult `json:"results"`
 	Providers     []ProviderRead   `json:"providers"`

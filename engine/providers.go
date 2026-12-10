@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -15,69 +18,214 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 )
 
-// Providers holds the read-only provider handles for one Verify run. Each
-// per-resource read is memoized, so a resource (e.g. the ACM cert for a domain)
-// is fetched at most once even when several contracts need it. All reads are
-// read-only.
-type Providers struct {
-	AWS    *AWSProvider
-	CF     *CFProvider
-	Google *GoogleProvider
+// Provider is a read-only provider handle scoped to one verification run.
+// Implementations must be safe for concurrent use by multiple contracts.
+type Provider interface {
+	Name() string
+	Health() ProviderRead
 }
 
-func newProviders(ctx context.Context, needed map[string]bool) *Providers {
-	p := &Providers{}
-	if needed["aws"] {
-		p.AWS = newAWSProvider(ctx)
+// ProviderFactory constructs a read-only Provider for a verification run.
+type ProviderFactory func(ctx context.Context, cfg RunConfig) Provider
+
+var (
+	providerRegistryMu sync.RWMutex
+	providerRegistry   = map[string]ProviderFactory{}
+)
+
+// RegisterProvider registers a named provider factory. Built-in providers
+// ("aws", "cloudflare", "google") register themselves at init; new providers
+// register here without modifying core engine orchestration.
+func RegisterProvider(name string, factory ProviderFactory) {
+	providerRegistryMu.Lock()
+	defer providerRegistryMu.Unlock()
+	providerRegistry[name] = factory
+}
+
+// ProviderNames returns the sorted names of all registered providers.
+func ProviderNames() []string {
+	providerRegistryMu.RLock()
+	defer providerRegistryMu.RUnlock()
+	names := make([]string, 0, len(providerRegistry))
+	for n := range providerRegistry {
+		names = append(names, n)
 	}
-	if needed["cloudflare"] {
-		p.CF = newCFProvider()
+	sort.Strings(names)
+	return names
+}
+
+func init() {
+	RegisterProvider("aws", func(ctx context.Context, cfg RunConfig) Provider {
+		return newAWSProvider(cfg)
+	})
+	RegisterProvider("cloudflare", func(ctx context.Context, cfg RunConfig) Provider {
+		return newCFProvider(cfg)
+	})
+	RegisterProvider("google", func(ctx context.Context, cfg RunConfig) Provider {
+		return newGoogleProvider()
+	})
+}
+
+// Providers holds the memoized, read-only provider handles for one Verify run.
+// Safe for concurrent use across contracts.
+type Providers struct {
+	mu        sync.Mutex
+	cfg       RunConfig
+	instances map[string]Provider
+}
+
+func newProviders(ctx context.Context, cfg RunConfig, needed map[string]bool) *Providers {
+	p := &Providers{
+		cfg:       cfg,
+		instances: map[string]Provider{},
 	}
-	if needed["google"] {
-		p.Google = newGoogleProvider()
+	for name := range needed {
+		_, _ = p.Get(ctx, name)
 	}
 	return p
 }
 
+// Get lazily constructs (or returns the memoized) provider for name.
+func (p *Providers) Get(ctx context.Context, name string) (Provider, error) {
+	p.mu.Lock()
+	if inst, ok := p.instances[name]; ok {
+		p.mu.Unlock()
+		return inst, nil
+	}
+	p.mu.Unlock()
+
+	providerRegistryMu.RLock()
+	factory, ok := providerRegistry[name]
+	providerRegistryMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("provider %q is not registered", name)
+	}
+
+	inst := factory(ctx, p.cfg)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if existing, exists := p.instances[name]; exists {
+		return existing, nil
+	}
+	p.instances[name] = inst
+	return inst, nil
+}
+
 // health summarizes, per needed provider, whether it could be read at all — a
-// blind spot is recorded, never silent. Readability reflects the actual reads:
-// a provider whose credentials/config failed, or whose first real read hit an
-// auth/API error, is reported unreadable.
+// blind spot is recorded, never silent.
 func (p *Providers) health(needed map[string]bool) []ProviderRead {
-	var out []ProviderRead
-	if needed["aws"] {
-		out = append(out, p.AWS.health())
+	names := make([]string, 0, len(needed))
+	for n := range needed {
+		names = append(names, n)
 	}
-	if needed["cloudflare"] {
-		out = append(out, p.CF.health())
-	}
-	if needed["google"] {
-		out = append(out, p.Google.health())
+	sort.Strings(names)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	out := make([]ProviderRead, 0, len(names))
+	for _, n := range names {
+		if inst, ok := p.instances[n]; ok && inst != nil {
+			out = append(out, inst.Health())
+		} else {
+			out = append(out, ProviderRead{Provider: n, Readable: false, Detail: "not initialized"})
+		}
 	}
 	return out
 }
 
-// --- AWS ---
+func (p *Providers) aws(ctx context.Context) (*AWSProvider, error) {
+	inst, err := p.Get(ctx, "aws")
+	if err != nil {
+		return nil, err
+	}
+	ap, ok := inst.(*AWSProvider)
+	if !ok {
+		return nil, errors.New("registered aws provider has unexpected type")
+	}
+	return ap, nil
+}
 
-type AWSProvider struct {
+func (p *Providers) cf(ctx context.Context) (*CFProvider, error) {
+	inst, err := p.Get(ctx, "cloudflare")
+	if err != nil {
+		return nil, err
+	}
+	cp, ok := inst.(*CFProvider)
+	if !ok {
+		return nil, errors.New("registered cloudflare provider has unexpected type")
+	}
+	return cp, nil
+}
+
+func (p *Providers) google(ctx context.Context) (*GoogleProvider, error) {
+	inst, err := p.Get(ctx, "google")
+	if err != nil {
+		return nil, err
+	}
+	gp, ok := inst.(*GoogleProvider)
+	if !ok {
+		return nil, errors.New("registered google provider has unexpected type")
+	}
+	return gp, nil
+}
+
+// --- AWS (multi-region, thread-safe, memoized) ---
+
+// AWSScope selects an AWS profile and region for a single read. Empty fields
+// inherit the provider's defaults (RunConfig -> ambient ~/.aws / env -> us-east-1).
+type AWSScope struct {
+	Profile string
+	Region  string
+}
+
+func awsScopeFromTarget(t Target) AWSScope {
+	return AWSScope{
+		Profile: t.Get("aws-profile"),
+		Region:  t.Get("aws-region"),
+	}
+}
+
+type awsSessionKey struct {
+	profile string
+	region  string
+}
+
+type awsResourceKey struct {
+	profile string
+	region  string
+	ref     string
+}
+
+type awsSession struct {
 	cfg     aws.Config
 	elb     *elasticloadbalancingv2.Client
 	ec2     *ec2.Client
 	iam     *iam.Client
 	ssm     *ssm.Client
 	cognito *cip.Client
-	initErr error
+	err     error
+}
 
-	certs     map[string]awsCertMemo
-	albs      map[string]awsALBMemo
-	routings  map[string]awsRoutingMemo
-	tgs       map[string]awsTGMemo
-	instances map[string]awsInstanceMemo
-	roles     map[string]awsRoleMemo
-	sgs       map[string]awsSGMemo
-	params    map[string]awsParamMemo
-	cognitos  map[string]awsCognitoMemo
-	readErr   error // first hard read error (auth/API), for health
+type AWSProvider struct {
+	defaultProfile string
+	defaultRegion  string
+
+	mu        sync.Mutex
+	sessions  map[awsSessionKey]*awsSession
+	certs     map[awsResourceKey]awsCertMemo
+	albs      map[awsResourceKey]awsALBMemo
+	routings  map[awsResourceKey]awsRoutingMemo
+	tgs       map[awsResourceKey]awsTGMemo
+	instances map[awsResourceKey]awsInstanceMemo
+	roles     map[awsResourceKey]awsRoleMemo
+	sgs       map[awsResourceKey]awsSGMemo
+	params    map[awsResourceKey]awsParamMemo
+	cognitos  map[awsResourceKey]awsCognitoMemo
+	regions   map[string]bool
+	initErr   error
+	readErr   error
 }
 
 type awsCertMemo struct {
@@ -117,171 +265,366 @@ type awsCognitoMemo struct {
 	err error
 }
 
-func newAWSProvider(ctx context.Context) *AWSProvider {
-	p := &AWSProvider{
-		certs:     map[string]awsCertMemo{},
-		albs:      map[string]awsALBMemo{},
-		routings:  map[string]awsRoutingMemo{},
-		tgs:       map[string]awsTGMemo{},
-		instances: map[string]awsInstanceMemo{},
-		roles:     map[string]awsRoleMemo{},
-		sgs:       map[string]awsSGMemo{},
-		params:    map[string]awsParamMemo{},
-		cognitos:  map[string]awsCognitoMemo{},
+func newAWSProvider(cfg RunConfig) *AWSProvider {
+	return &AWSProvider{
+		defaultProfile: cfg.AWSProfile,
+		defaultRegion:  cfg.AWSRegion,
+		sessions:       map[awsSessionKey]*awsSession{},
+		certs:          map[awsResourceKey]awsCertMemo{},
+		albs:           map[awsResourceKey]awsALBMemo{},
+		routings:       map[awsResourceKey]awsRoutingMemo{},
+		tgs:            map[awsResourceKey]awsTGMemo{},
+		instances:      map[awsResourceKey]awsInstanceMemo{},
+		roles:          map[awsResourceKey]awsRoleMemo{},
+		sgs:            map[awsResourceKey]awsSGMemo{},
+		params:         map[awsResourceKey]awsParamMemo{},
+		cognitos:       map[awsResourceKey]awsCognitoMemo{},
+		regions:        map[string]bool{},
 	}
-	cfg, err := config.LoadDefaultConfig(ctx)
+}
+
+func (p *AWSProvider) Name() string { return "aws" }
+
+func (p *AWSProvider) resolveScope(scope AWSScope) awsSessionKey {
+	prof := scope.Profile
+	if prof == "" {
+		prof = p.defaultProfile
+	}
+	reg := scope.Region
+	if reg == "" {
+		reg = p.defaultRegion
+	}
+	return awsSessionKey{profile: prof, region: reg}
+}
+
+func (p *AWSProvider) session(ctx context.Context, scope AWSScope) (*awsSession, awsSessionKey, error) {
+	key := p.resolveScope(scope)
+
+	p.mu.Lock()
+	if s, ok := p.sessions[key]; ok {
+		p.mu.Unlock()
+		if s.err != nil {
+			return nil, key, s.err
+		}
+		return s, awsSessionKey{profile: key.profile, region: s.cfg.Region}, nil
+	}
+	p.mu.Unlock()
+
+	var opts []func(*config.LoadOptions) error
+	if key.profile != "" {
+		opts = append(opts, config.WithSharedConfigProfile(key.profile))
+	}
+	if key.region != "" {
+		opts = append(opts, config.WithRegion(key.region))
+	}
+	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	s := &awsSession{}
 	if err != nil {
-		p.initErr = fmt.Errorf("load AWS credentials (~/.aws / env): %w", err)
-		return p
+		s.err = fmt.Errorf("load AWS credentials (~/.aws / env): %w", err)
+	} else {
+		if cfg.Region == "" {
+			cfg.Region = "us-east-1"
+		}
+		s.cfg = cfg
+		s.elb = elasticloadbalancingv2.NewFromConfig(cfg)
+		s.ec2 = ec2.NewFromConfig(cfg)
+		s.iam = iam.NewFromConfig(cfg)
+		s.ssm = ssm.NewFromConfig(cfg)
+		s.cognito = cip.NewFromConfig(cfg)
 	}
-	if cfg.Region == "" {
-		cfg.Region = "us-east-1"
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if existing, ok := p.sessions[key]; ok {
+		if existing.err != nil {
+			return nil, key, existing.err
+		}
+		return existing, awsSessionKey{profile: key.profile, region: existing.cfg.Region}, nil
 	}
-	p.cfg = cfg
-	p.elb = elasticloadbalancingv2.NewFromConfig(cfg)
-	p.ec2 = ec2.NewFromConfig(cfg)
-	p.iam = iam.NewFromConfig(cfg)
-	p.ssm = ssm.NewFromConfig(cfg)
-	p.cognito = cip.NewFromConfig(cfg)
-	return p
+	p.sessions[key] = s
+	if s.err != nil {
+		if p.initErr == nil {
+			p.initErr = s.err
+		}
+		return nil, key, s.err
+	}
+	p.regions[s.cfg.Region] = true
+	return s, awsSessionKey{profile: key.profile, region: s.cfg.Region}, nil
 }
 
-// Cert returns the ACM state for a domain, memoized.
-func (p *AWSProvider) Cert(ctx context.Context, domain string) (AWSState, error) {
-	if p.initErr != nil {
-		return AWSState{}, p.initErr
+func (p *AWSProvider) note(err error) {
+	if err == nil {
+		return
 	}
-	if m, ok := p.certs[domain]; ok {
+	p.mu.Lock()
+	if p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
+}
+
+// Cert returns the ACM state for a domain in scope, memoized.
+func (p *AWSProvider) Cert(ctx context.Context, scope AWSScope, domain string) (AWSState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return AWSState{}, err
+	}
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: domain}
+	p.mu.Lock()
+	if m, ok := p.certs[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadACM(ctx, p.cfg, domain)
-	p.certs[domain] = awsCertMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadACM(ctx, s.cfg, domain)
+	p.mu.Lock()
+	p.certs[rk] = awsCertMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// ALB returns the load balancer state for a name, memoized.
-func (p *AWSProvider) ALB(ctx context.Context, name string) (ALBState, error) {
-	if p.initErr != nil {
-		return ALBState{}, p.initErr
+// ALB returns the load balancer state for a name in scope, memoized.
+func (p *AWSProvider) ALB(ctx context.Context, scope AWSScope, name string) (ALBState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return ALBState{}, err
 	}
-	if m, ok := p.albs[name]; ok {
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: name}
+	p.mu.Lock()
+	if m, ok := p.albs[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadALB(ctx, p.elb, name)
-	p.albs[name] = awsALBMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadALB(ctx, s.elb, name)
+	p.mu.Lock()
+	p.albs[rk] = awsALBMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// Instance returns EC2 state for a ref (instance-id or Name tag), memoized.
-func (p *AWSProvider) Instance(ctx context.Context, ref string) (EC2State, error) {
-	if p.initErr != nil {
-		return EC2State{}, p.initErr
+// Instance returns EC2 state for a ref (instance-id or Name tag) in scope, memoized.
+func (p *AWSProvider) Instance(ctx context.Context, scope AWSScope, ref string) (EC2State, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return EC2State{}, err
 	}
-	if m, ok := p.instances[ref]; ok {
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: ref}
+	p.mu.Lock()
+	if m, ok := p.instances[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadEC2(ctx, p.ec2, ref)
-	p.instances[ref] = awsInstanceMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadEC2(ctx, s.ec2, ref)
+	p.mu.Lock()
+	p.instances[rk] = awsInstanceMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// Routing returns the set of target groups an ALB forwards to, memoized.
-func (p *AWSProvider) Routing(ctx context.Context, albName string) (RoutingState, error) {
-	if p.initErr != nil {
-		return RoutingState{}, p.initErr
+// Routing returns the set of target groups an ALB forwards to in scope, memoized.
+func (p *AWSProvider) Routing(ctx context.Context, scope AWSScope, albName string) (RoutingState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return RoutingState{}, err
 	}
-	if m, ok := p.routings[albName]; ok {
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: albName}
+	p.mu.Lock()
+	if m, ok := p.routings[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadALBRouting(ctx, p.elb, albName)
-	p.routings[albName] = awsRoutingMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadALBRouting(ctx, s.elb, albName)
+	p.mu.Lock()
+	p.routings[rk] = awsRoutingMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// TargetGroup resolves a target group by name, memoized.
-func (p *AWSProvider) TargetGroup(ctx context.Context, name string) (TargetGroupState, error) {
-	if p.initErr != nil {
-		return TargetGroupState{}, p.initErr
+// TargetGroup resolves a target group by name in scope, memoized.
+func (p *AWSProvider) TargetGroup(ctx context.Context, scope AWSScope, name string) (TargetGroupState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return TargetGroupState{}, err
 	}
-	if m, ok := p.tgs[name]; ok {
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: name}
+	p.mu.Lock()
+	if m, ok := p.tgs[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadTargetGroup(ctx, p.elb, name)
-	p.tgs[name] = awsTGMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadTargetGroup(ctx, s.elb, name)
+	p.mu.Lock()
+	p.tgs[rk] = awsTGMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// Role returns an IAM role's trust policy, memoized.
-func (p *AWSProvider) Role(ctx context.Context, name string) (RoleState, error) {
-	if p.initErr != nil {
-		return RoleState{}, p.initErr
+// Role returns an IAM role's trust policy (global per AWS account/profile), memoized.
+func (p *AWSProvider) Role(ctx context.Context, scope AWSScope, name string) (RoleState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return RoleState{}, err
 	}
-	if m, ok := p.roles[name]; ok {
+	// IAM is global per account/profile.
+	rk := awsResourceKey{profile: eff.profile, ref: name}
+	p.mu.Lock()
+	if m, ok := p.roles[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadRole(ctx, p.iam, name)
-	p.roles[name] = awsRoleMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadRole(ctx, s.iam, name)
+	p.mu.Lock()
+	p.roles[rk] = awsRoleMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// SecurityGroup resolves a security group by id or name, memoized.
-func (p *AWSProvider) SecurityGroup(ctx context.Context, ref string) (SGState, error) {
-	if p.initErr != nil {
-		return SGState{}, p.initErr
+// SecurityGroup resolves a security group by id or name in scope, memoized.
+func (p *AWSProvider) SecurityGroup(ctx context.Context, scope AWSScope, ref string) (SGState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return SGState{}, err
 	}
-	if m, ok := p.sgs[ref]; ok {
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: ref}
+	p.mu.Lock()
+	if m, ok := p.sgs[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadSecurityGroup(ctx, p.ec2, ref)
-	p.sgs[ref] = awsSGMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadSecurityGroup(ctx, s.ec2, ref)
+	p.mu.Lock()
+	p.sgs[rk] = awsSGMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-// SSMParameter fetches a Parameter Store value, memoized.
-func (p *AWSProvider) SSMParameter(ctx context.Context, name string) (SSMParamState, error) {
-	if p.initErr != nil {
-		return SSMParamState{}, p.initErr
+// SSMParameter fetches a Parameter Store value in scope, memoized.
+func (p *AWSProvider) SSMParameter(ctx context.Context, scope AWSScope, name string) (SSMParamState, error) {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return SSMParamState{}, err
 	}
-	if m, ok := p.params[name]; ok {
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: name}
+	p.mu.Lock()
+	if m, ok := p.params[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadSSMParameter(ctx, p.ssm, name)
-	p.params[name] = awsParamMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadSSMParameter(ctx, s.ssm, name)
+	p.mu.Lock()
+	p.params[rk] = awsParamMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
 // Cognito reads a user pool's hosted domain + Google IdP client id, memoized.
-// Uses the provider's region (the pool must live there).
-func (p *AWSProvider) Cognito(ctx context.Context, poolID string) (CognitoState, error) {
-	if p.initErr != nil {
-		return CognitoState{}, p.initErr
+// If poolID carries a region prefix (e.g. "us-east-2_abc") and scope.Region is
+// empty, the pool's own region is used automatically.
+func (p *AWSProvider) Cognito(ctx context.Context, scope AWSScope, poolID string) (CognitoState, error) {
+	if scope.Region == "" {
+		if r := cognitoPoolRegion(poolID); r != "" {
+			scope.Region = r
+		}
 	}
-	if m, ok := p.cognitos[poolID]; ok {
+	s, eff, err := p.session(ctx, scope)
+	if err != nil {
+		return CognitoState{}, err
+	}
+	rk := awsResourceKey{profile: eff.profile, region: eff.region, ref: poolID}
+	p.mu.Lock()
+	if m, ok := p.cognitos[rk]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadCognito(ctx, p.cognito, p.cfg.Region, poolID)
-	p.cognitos[poolID] = awsCognitoMemo{st, err}
-	p.note(err)
+	p.mu.Unlock()
+
+	st, err := ReadCognito(ctx, s.cognito, s.cfg.Region, poolID)
+	p.mu.Lock()
+	p.cognitos[rk] = awsCognitoMemo{st, err}
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return st, err
 }
 
-func (p *AWSProvider) note(err error) {
-	if err != nil && p.readErr == nil {
-		p.readErr = err
+func cognitoPoolRegion(poolID string) string {
+	if i := strings.IndexByte(poolID, '_'); i > 0 {
+		prefix := poolID[:i]
+		if strings.Count(prefix, "-") >= 2 {
+			return prefix
+		}
+	}
+	return ""
+}
+
+func (p *AWSProvider) Health() ProviderRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.initErr != nil:
+		return ProviderRead{Provider: "aws", Readable: false, Detail: p.initErr.Error()}
+	case p.readErr != nil:
+		return ProviderRead{Provider: "aws", Readable: false, Detail: p.readErr.Error()}
+	default:
+		regs := make([]string, 0, len(p.regions))
+		for r := range p.regions {
+			regs = append(regs, r)
+		}
+		sort.Strings(regs)
+		detail := "ready"
+		if len(regs) == 1 {
+			detail = "region " + regs[0]
+		} else if len(regs) > 1 {
+			detail = "regions " + strings.Join(regs, ", ")
+		}
+		return ProviderRead{Provider: "aws", Readable: true, Detail: detail}
 	}
 }
 
 // --- Google (live authorize-endpoint probe; not a documented API) ---
 
 type GoogleProvider struct {
+	mu      sync.Mutex
 	probes  map[string]googleProbeMemo
 	readErr error
 }
@@ -295,51 +638,46 @@ func newGoogleProvider() *GoogleProvider {
 	return &GoogleProvider{probes: map[string]googleProbeMemo{}}
 }
 
+func (p *GoogleProvider) Name() string { return "google" }
+
 // Probe replays the anonymous Google authorize request for a (clientID,
 // redirectURI) and classifies whether the redirect_uri is registered. Memoized.
 func (p *GoogleProvider) Probe(ctx context.Context, clientID, redirectURI string) (GoogleProbeState, error) {
 	key := clientID + "|" + redirectURI
+	p.mu.Lock()
 	if m, ok := p.probes[key]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
+	p.mu.Unlock()
+
 	st, err := ProbeGoogleRedirect(ctx, clientID, redirectURI)
+	p.mu.Lock()
 	p.probes[key] = googleProbeMemo{st, err}
 	if err != nil && p.readErr == nil {
 		p.readErr = err
 	}
+	p.mu.Unlock()
 	return st, err
 }
 
-func (p *GoogleProvider) health() ProviderRead {
-	switch {
-	case p == nil:
-		return ProviderRead{Provider: "google", Readable: false, Detail: "not initialized"}
-	case p.readErr != nil:
+func (p *GoogleProvider) Health() ProviderRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.readErr != nil {
 		return ProviderRead{Provider: "google", Readable: false, Detail: p.readErr.Error()}
-	default:
-		return ProviderRead{Provider: "google", Readable: true, Detail: "live authorize-endpoint probe (unauthenticated, read-only)"}
 	}
-}
-
-func (p *AWSProvider) health() ProviderRead {
-	switch {
-	case p == nil:
-		return ProviderRead{Provider: "aws", Readable: false, Detail: "not initialized"}
-	case p.initErr != nil:
-		return ProviderRead{Provider: "aws", Readable: false, Detail: p.initErr.Error()}
-	case p.readErr != nil:
-		return ProviderRead{Provider: "aws", Readable: false, Detail: p.readErr.Error()}
-	default:
-		return ProviderRead{Provider: "aws", Readable: true, Detail: fmt.Sprintf("region %s", p.cfg.Region)}
-	}
+	return ProviderRead{Provider: "google", Readable: true, Detail: "live authorize-endpoint probe (unauthenticated, read-only)"}
 }
 
 // --- Cloudflare ---
 
 type CFProvider struct {
-	token   string
-	initErr error
+	token       string
+	defaultZone string
+	initErr     error
 
+	mu      sync.Mutex
 	zones   map[string]cfZoneMemo
 	records map[string]cfRecordMemo
 	readErr error
@@ -354,9 +692,16 @@ type cfRecordMemo struct {
 	err error
 }
 
-func newCFProvider() *CFProvider {
-	p := &CFProvider{zones: map[string]cfZoneMemo{}, records: map[string]cfRecordMemo{}}
-	tok := os.Getenv("CLOUDFLARE_API_TOKEN")
+func newCFProvider(cfg RunConfig) *CFProvider {
+	p := &CFProvider{
+		defaultZone: cfg.CloudflareZone,
+		zones:       map[string]cfZoneMemo{},
+		records:     map[string]cfRecordMemo{},
+	}
+	tok := cfg.CloudflareToken
+	if tok == "" {
+		tok = os.Getenv("CLOUDFLARE_API_TOKEN")
+	}
 	if tok == "" {
 		p.initErr = errors.New("CLOUDFLARE_API_TOKEN not set")
 		return p
@@ -365,21 +710,37 @@ func newCFProvider() *CFProvider {
 	return p
 }
 
-// ResolveZone finds the zone for a record name (or honors CROSSWIRE_CF_ZONE),
-// memoized.
-func (p *CFProvider) ResolveZone(ctx context.Context, name string) (string, error) {
+func (p *CFProvider) Name() string { return "cloudflare" }
+
+// ResolveZone finds the zone for a record name (honoring target override ->
+// RunConfig.CloudflareZone -> CROSSWIRE_CF_ZONE -> auto-resolve), memoized.
+func (p *CFProvider) ResolveZone(ctx context.Context, pinnedZone, name string) (string, error) {
 	if p.initErr != nil {
 		return "", p.initErr
+	}
+	if pinnedZone != "" {
+		return pinnedZone, nil
+	}
+	if p.defaultZone != "" {
+		return p.defaultZone, nil
 	}
 	if z := os.Getenv("CROSSWIRE_CF_ZONE"); z != "" {
 		return z, nil
 	}
+	p.mu.Lock()
 	if m, ok := p.zones[name]; ok {
+		p.mu.Unlock()
 		return m.zone, m.err
 	}
+	p.mu.Unlock()
+
 	z, err := ResolveZone(ctx, p.token, name)
+	p.mu.Lock()
 	p.zones[name] = cfZoneMemo{z, err}
-	p.note(err)
+	if err != nil && p.readErr == nil {
+		p.readErr = err
+	}
+	p.mu.Unlock()
 	return z, err
 }
 
@@ -389,25 +750,27 @@ func (p *CFProvider) Record(ctx context.Context, zone, name string) (CFState, er
 		return CFState{}, p.initErr
 	}
 	key := zone + "|" + name
+	p.mu.Lock()
 	if m, ok := p.records[key]; ok {
+		p.mu.Unlock()
 		return m.st, m.err
 	}
-	st, err := ReadCloudflare(ctx, p.token, zone, name)
-	p.records[key] = cfRecordMemo{st, err}
-	p.note(err)
-	return st, err
-}
+	p.mu.Unlock()
 
-func (p *CFProvider) note(err error) {
+	st, err := ReadCloudflare(ctx, p.token, zone, name)
+	p.mu.Lock()
+	p.records[key] = cfRecordMemo{st, err}
 	if err != nil && p.readErr == nil {
 		p.readErr = err
 	}
+	p.mu.Unlock()
+	return st, err
 }
 
-func (p *CFProvider) health() ProviderRead {
+func (p *CFProvider) Health() ProviderRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	switch {
-	case p == nil:
-		return ProviderRead{Provider: "cloudflare", Readable: false, Detail: "not initialized"}
 	case p.initErr != nil:
 		return ProviderRead{Provider: "cloudflare", Readable: false, Detail: p.initErr.Error()}
 	case p.readErr != nil:
@@ -419,23 +782,34 @@ func (p *CFProvider) health() ProviderRead {
 
 // --- small provider-guarded accessors shared by contracts ---
 
-func readCert(ctx context.Context, p *Providers, domain string) (AWSState, error) {
-	if p.AWS == nil {
-		return AWSState{}, errors.New("AWS provider not initialized")
+func readCert(ctx context.Context, p *Providers, t Target, domain string) (AWSState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return AWSState{}, err
 	}
-	return p.AWS.Cert(ctx, domain)
+	return ap.Cert(ctx, awsScopeFromTarget(t), domain)
 }
 
-func resolveZone(ctx context.Context, p *Providers, name string) (string, error) {
-	if p.CF == nil {
-		return "", errors.New("Cloudflare provider not initialized")
+func readALB(ctx context.Context, p *Providers, t Target, name string) (ALBState, error) {
+	ap, err := p.aws(ctx)
+	if err != nil {
+		return ALBState{}, err
 	}
-	return p.CF.ResolveZone(ctx, name)
+	return ap.ALB(ctx, awsScopeFromTarget(t), name)
+}
+
+func resolveZone(ctx context.Context, p *Providers, t Target, name string) (string, error) {
+	cp, err := p.cf(ctx)
+	if err != nil {
+		return "", err
+	}
+	return cp.ResolveZone(ctx, t.Get("cf-zone"), name)
 }
 
 func readRecord(ctx context.Context, p *Providers, zone, name string) (CFState, error) {
-	if p.CF == nil {
-		return CFState{}, errors.New("Cloudflare provider not initialized")
+	cp, err := p.cf(ctx)
+	if err != nil {
+		return CFState{}, err
 	}
-	return p.CF.Record(ctx, zone, name)
+	return cp.Record(ctx, zone, name)
 }

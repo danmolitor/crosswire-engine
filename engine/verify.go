@@ -4,39 +4,169 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Verify is the one function that does the real work. The CLI, the MCP tool,
-// and any future CI action or dashboard all call this (or VerifyOnly) and
-// nothing else — there is no second copy of this logic anywhere.
-//
-// It selects every registered contract applicable to the target, reads each
-// provider those contracts need exactly once (shared, read-only), evaluates the
-// contracts against that shared state, and returns a Report with an overall
-// status plus each contract's individual outcome and each provider's read-state.
-//
-// Credentials come from the ambient environment, read-only:
-//   - AWS: the default credential chain (~/.aws profile, AWS_PROFILE,
-//     AWS_REGION, env vars). Region falls back to us-east-1 if unset.
-//   - Cloudflare: CLOUDFLARE_API_TOKEN. The zone is auto-resolved from the
-//     token's visible zones, or pinned with CROSSWIRE_CF_ZONE.
-//
-// Verify does not return an error for an unreadable provider or a misconfigured
-// resource — those are recorded as UNKNOWN/FAIL in the Report, never coerced to
-// PASS. An empty target simply yields an UNKNOWN report (no applicable
-// contracts).
+// Verify is the single-target entrypoint using ambient credentials and defaults.
+// For explicit per-run settings, context control, or multi-environment runs,
+// see VerifyWithConfig and VerifyBatch.
 func Verify(t Target) (Report, error) {
-	return verify(t, nil), nil
+	return VerifyWithConfig(context.Background(), t, RunConfig{}, nil)
 }
 
-// VerifyOnly runs only the named contracts (still respecting each contract's
-// applicability). Names are matched case-insensitively with '-' and '_'
-// interchangeable, so "acm-dns-validation" selects "ACM_DNS_VALIDATION". A
-// selected contract whose addressing isn't present in the target yields an
-// UNKNOWN result explaining what's missing — never a silent no-op. An unknown
-// contract name is a caller error (returns an error).
+// VerifyOnly runs only the named contracts on a single target using ambient
+// defaults. Names are matched case-insensitively with '-' and '_'
+// interchangeable, so "acm-dns-validation" selects "ACM_DNS_VALIDATION".
 func VerifyOnly(t Target, names []string) (Report, error) {
+	return VerifyWithConfig(context.Background(), t, RunConfig{}, names)
+}
+
+// VerifyWithConfig runs applicable (or explicitly selected) contracts against a
+// single target with explicit per-run configuration and context.
+func VerifyWithConfig(ctx context.Context, t Target, cfg RunConfig, names []string) (Report, error) {
+	return VerifyBatch(ctx, []TargetRun{{Target: t, Config: cfg}}, cfg, names)
+}
+
+// VerifyBatch evaluates one or more TargetRuns (potentially spanning multiple
+// environments, AWS regions, profiles, and resource instances) using one shared
+// memoized provider set and bounded concurrency.
+//
+// An unknown contract name in names is a caller error (returns an error).
+// Provider read failures and missing preconditions never return a Go error —
+// they are recorded as UNKNOWN results with explicit reasons.
+func VerifyBatch(ctx context.Context, runs []TargetRun, baseCfg RunConfig, names []string) (Report, error) {
+	only, err := parseContractSelection(names)
+	if err != nil {
+		return Report{}, err
+	}
+
+	timeout := baseCfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	rep := Report{CheckedAt: time.Now().UTC()}
+	if len(runs) == 1 {
+		rep.Domain = runs[0].Target.Domain()
+	}
+
+	// Collect unique environments in input order.
+	envSeen := map[string]bool{}
+	for _, r := range runs {
+		if r.Env != "" && !envSeen[r.Env] {
+			envSeen[r.Env] = true
+			rep.Environments = append(rep.Environments, r.Env)
+		}
+	}
+
+	type job struct {
+		idx      int
+		env      string
+		target   Target
+		contract Contract
+	}
+
+	var jobs []job
+	var results []ContractResult
+	needed := map[string]bool{}
+
+	for _, run := range runs {
+		effCfg := run.Config.MergeOver(baseCfg)
+		t := withScopeKeys(run.Target, effCfg)
+
+		for _, c := range registry {
+			if only != nil && !only[c.Name()] {
+				continue
+			}
+			missing := missingKeys(c, t)
+			switch {
+			case len(missing) == 0:
+				idx := len(results)
+				results = append(results, ContractResult{})
+				jobs = append(jobs, job{idx: idx, env: run.Env, target: t, contract: c})
+				for _, prov := range c.Providers() {
+					needed[prov] = true
+				}
+			case only != nil:
+				meta := c.Meta()
+				results = append(results, ContractResult{
+					Env:               run.Env,
+					Contract:          c.Name(),
+					Kind:              meta.Kind,
+					ObservationMethod: meta.ObservationMethod,
+					Status:            StatusUnknown,
+					Reason: fmt.Sprintf("missing required target(s): %s — pass %s (or set in crosswire.yaml where supported)",
+						strings.Join(missing, ", "), flagHints(missing)),
+				})
+			}
+		}
+	}
+
+	if len(jobs) > 0 {
+		p := newProviders(runCtx, baseCfg, needed)
+
+		limit := baseCfg.MaxConcurrency
+		if limit <= 0 {
+			limit = DefaultMaxConcurrency
+		}
+		if limit > len(jobs) {
+			limit = len(jobs)
+		}
+
+		sem := make(chan struct{}, limit)
+		var wg sync.WaitGroup
+		for _, j := range jobs {
+			wg.Add(1)
+			go func(j job) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				cr := j.contract.Evaluate(runCtx, j.target, p)
+				meta := j.contract.Meta()
+				cr.Env = j.env
+				if cr.Kind == "" {
+					cr.Kind = meta.Kind
+				}
+				if cr.ObservationMethod == "" {
+					cr.ObservationMethod = meta.ObservationMethod
+				}
+				results[j.idx] = cr
+			}(j)
+		}
+		wg.Wait()
+		rep.Providers = p.health(needed)
+	}
+
+	rep.Results = results
+	rep.OverallStatus = overall(rep.Results)
+	return rep, nil
+}
+
+func withScopeKeys(t Target, cfg RunConfig) Target {
+	out := make(Target, len(t)+3)
+	for k, v := range t {
+		out[k] = v
+	}
+	if !out.Has("aws-profile") && cfg.AWSProfile != "" {
+		out["aws-profile"] = cfg.AWSProfile
+	}
+	if !out.Has("aws-region") && cfg.AWSRegion != "" {
+		out["aws-region"] = cfg.AWSRegion
+	}
+	if !out.Has("cf-zone") && cfg.CloudflareZone != "" {
+		out["cf-zone"] = cfg.CloudflareZone
+	}
+	return out
+}
+
+func parseContractSelection(names []string) (map[string]bool, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
 	valid := map[string]bool{}
 	for _, c := range registry {
 		valid[c.Name()] = true
@@ -45,14 +175,11 @@ func VerifyOnly(t Target, names []string) (Report, error) {
 	for _, n := range names {
 		nn := normalizeContractName(n)
 		if !valid[nn] {
-			return Report{}, fmt.Errorf("unknown contract %q (known: %s)", n, strings.Join(ContractNames(), ", "))
+			return nil, fmt.Errorf("unknown contract %q (known: %s)", n, strings.Join(ContractNames(), ", "))
 		}
 		only[nn] = true
 	}
-	if len(only) == 0 {
-		return verify(t, nil), nil
-	}
-	return verify(t, only), nil
+	return only, nil
 }
 
 // ContractNames returns the names of all registered contracts.
@@ -86,47 +213,4 @@ func flagHints(keys []string) string {
 		flags[i] = "--" + k
 	}
 	return strings.Join(flags, " ")
-}
-
-func verify(t Target, only map[string]bool) Report {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	rep := Report{Domain: t.Domain(), CheckedAt: time.Now().UTC()}
-
-	// Select contracts: those applicable to the target, restricted to `only`
-	// when a selection was given.
-	var applicable []Contract
-	needed := map[string]bool{}
-	for _, c := range registry {
-		if only != nil && !only[c.Name()] {
-			continue
-		}
-		missing := missingKeys(c, t)
-		switch {
-		case len(missing) == 0:
-			applicable = append(applicable, c)
-			for _, prov := range c.Providers() {
-				needed[prov] = true
-			}
-		case only != nil:
-			// Explicitly selected but the target lacks a required key — name it.
-			rep.Results = append(rep.Results, ContractResult{
-				Contract: c.Name(),
-				Status:   StatusUnknown,
-				Reason: fmt.Sprintf("missing required target(s): %s — pass %s (or set in crosswire.yaml where supported)",
-					strings.Join(missing, ", "), flagHints(missing)),
-			})
-		}
-	}
-
-	if len(applicable) > 0 {
-		p := newProviders(ctx, needed)
-		for _, c := range applicable {
-			rep.Results = append(rep.Results, c.Evaluate(ctx, t, p))
-		}
-		rep.Providers = p.health(needed)
-	}
-	rep.OverallStatus = overall(rep.Results)
-	return rep
 }

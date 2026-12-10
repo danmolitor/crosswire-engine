@@ -40,6 +40,13 @@ func TestVercelDNSContract(t *testing.T) {
 			wantMode: FailureNone,
 		},
 		{
+			desc:     "modern Vercel 216.198.79.1 apex A record => PASS (even if config recommends 76.76.21.21)",
+			vd:       baseVD,
+			recs:     []CFRecordInfo{{Type: "A", Name: "app.example.com", Content: "216.198.79.1", Proxied: false}},
+			wantSt:   StatusPass,
+			wantMode: FailureNone,
+		},
+		{
 			desc:     "missing CF record => FAIL missing",
 			vd:       baseVD,
 			recs:     nil,

@@ -99,6 +99,14 @@ func TestReadRailwayCLIToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := readRailwayCLIToken(p); got != "rw_test_tok" {
-		t.Errorf("readRailwayCLIToken = %q, want rw_test_tok", got)
+		t.Errorf("readRailwayCLIToken (legacy token) = %q, want rw_test_tok", got)
+	}
+
+	p2 := filepath.Join(dir, "oauth.json")
+	if err := os.WriteFile(p2, []byte(`{"user":{"accessToken":"rw_oauth_tok","token":null}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRailwayCLIToken(p2); got != "rw_oauth_tok" {
+		t.Errorf("readRailwayCLIToken (OAuth accessToken) = %q, want rw_oauth_tok", got)
 	}
 }

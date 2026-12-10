@@ -41,6 +41,23 @@ type RailwayDomainState struct {
 	DNSRecords        []RailwayDNSRecord `json:"dns_records,omitempty"`
 }
 
+const railwayWorkspacesProjectsQuery = `query {
+  me {
+    workspaces {
+      projects {
+        edges {
+          node {
+            id
+            name
+            environments { edges { node { id name } } }
+            services { edges { node { id name } } }
+          }
+        }
+      }
+    }
+  }
+}`
+
 const railwayProjectsQuery = `query {
   projects {
     edges {
@@ -53,6 +70,27 @@ const railwayProjectsQuery = `query {
     }
   }
 }`
+
+type railwayProjectNode struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Environments struct {
+		Edges []struct {
+			Node struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"node"`
+		} `json:"edges"`
+	} `json:"environments"`
+	Services struct {
+		Edges []struct {
+			Node struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"node"`
+		} `json:"edges"`
+	} `json:"services"`
+}
 
 const railwayDomainsQuery = `query($projectId: String!, $environmentId: String!, $serviceId: String!) {
   domains(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId) {
@@ -74,42 +112,16 @@ const railwayDomainsQuery = `query($projectId: String!, $environmentId: String!,
 }`
 
 // ListRailwayCustomDomains queries Railway GraphQL v2 (read-only) across all
-// accessible projects, environments, and services and returns every configured
-// custom domain with its required DNS records and certificate status.
+// accessible workspaces, projects, environments, and services and returns every
+// configured custom domain with its required DNS records and certificate status.
 func ListRailwayCustomDomains(ctx context.Context, token string) ([]RailwayDomainState, error) {
-	var projResp struct {
-		Projects struct {
-			Edges []struct {
-				Node struct {
-					ID           string `json:"id"`
-					Name         string `json:"name"`
-					Environments struct {
-						Edges []struct {
-							Node struct {
-								ID   string `json:"id"`
-								Name string `json:"name"`
-							} `json:"node"`
-						} `json:"edges"`
-					} `json:"environments"`
-					Services struct {
-						Edges []struct {
-							Node struct {
-								ID   string `json:"id"`
-								Name string `json:"name"`
-							} `json:"node"`
-						} `json:"edges"`
-					} `json:"services"`
-				} `json:"node"`
-			} `json:"edges"`
-		} `json:"projects"`
-	}
-	if err := railwayGraphQL(ctx, token, railwayProjectsQuery, nil, &projResp); err != nil {
+	projects, err := listRailwayProjects(ctx, token)
+	if err != nil {
 		return nil, err
 	}
 
 	var out []RailwayDomainState
-	for _, pe := range projResp.Projects.Edges {
-		proj := pe.Node
+	for _, proj := range projects {
 		for _, ee := range proj.Environments.Edges {
 			env := ee.Node
 			for _, se := range proj.Services.Edges {
@@ -156,6 +168,57 @@ func ListRailwayCustomDomains(ctx context.Context, token string) ([]RailwayDomai
 				}
 			}
 		}
+	}
+	return out, nil
+}
+
+func listRailwayProjects(ctx context.Context, token string) ([]railwayProjectNode, error) {
+	// Prefer me.workspaces.projects (works for both `railway login` OAuth tokens
+	// and account tokens), falling back to root `projects` for workspace-scoped tokens.
+	var wsResp struct {
+		Me struct {
+			Workspaces []struct {
+				Projects struct {
+					Edges []struct {
+						Node railwayProjectNode `json:"node"`
+					} `json:"edges"`
+				} `json:"projects"`
+			} `json:"workspaces"`
+		} `json:"me"`
+	}
+	wsErr := railwayGraphQL(ctx, token, railwayWorkspacesProjectsQuery, nil, &wsResp)
+	if wsErr == nil {
+		var out []railwayProjectNode
+		seen := map[string]bool{}
+		for _, ws := range wsResp.Me.Workspaces {
+			for _, pe := range ws.Projects.Edges {
+				if pe.Node.ID != "" && !seen[pe.Node.ID] {
+					seen[pe.Node.ID] = true
+					out = append(out, pe.Node)
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	var projResp struct {
+		Projects struct {
+			Edges []struct {
+				Node railwayProjectNode `json:"node"`
+			} `json:"edges"`
+		} `json:"projects"`
+	}
+	if err := railwayGraphQL(ctx, token, railwayProjectsQuery, nil, &projResp); err != nil {
+		if wsErr != nil {
+			return nil, wsErr
+		}
+		return nil, err
+	}
+	out := make([]railwayProjectNode, 0, len(projResp.Projects.Edges))
+	for _, pe := range projResp.Projects.Edges {
+		out = append(out, pe.Node)
 	}
 	return out, nil
 }
@@ -258,11 +321,15 @@ func readRailwayCLIToken(path string) string {
 	var doc struct {
 		Token string `json:"token"`
 		User  struct {
-			Token string `json:"token"`
+			Token       string `json:"token"`
+			AccessToken string `json:"accessToken"`
 		} `json:"user"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return ""
+	}
+	if t := strings.TrimSpace(doc.User.AccessToken); t != "" {
+		return t
 	}
 	if t := strings.TrimSpace(doc.User.Token); t != "" {
 		return t

@@ -127,7 +127,8 @@ func VercelDNSContract(vd VercelDomainState, cfRecs []CFRecordInfo) Result {
 				}
 			}
 		case "A":
-			if slices.Contains(ipv4s, strings.TrimSpace(r.Content)) {
+			ip := strings.TrimSpace(r.Content)
+			if slices.Contains(ipv4s, ip) || isVercelAnycastIPv4(ip) {
 				matched = true
 				if r.Proxied {
 					matchedProxied = true
@@ -168,4 +169,10 @@ func VercelDNSContract(vd VercelDomainState, cfRecs []CFRecordInfo) Result {
 		Expected: expected,
 		Observed: fmt.Sprintf("Cloudflare %s matches Vercel (verified=true, misconfigured=false)", strings.Join(observed, ", ")),
 	}
+}
+
+// isVercelAnycastIPv4 recognizes Vercel's documented apex A-record IPv4 targets:
+// legacy 76.76.21.21 and the modern 216.198.79.0/24 range (e.g. 216.198.79.1).
+func isVercelAnycastIPv4(ip string) bool {
+	return ip == "76.76.21.21" || strings.HasPrefix(ip, "216.198.79.")
 }
